@@ -1,4 +1,4 @@
-//! 通知の送り先(Telegram・LINE・Webhook)と、届かなかった通知の再送。RoamSwitch Server と同じ仕組み。
+//! 通知の送り先(Telegram・LINE・Webhook)と、届かなかった通知の再送。
 //!
 //! - 送るのは、ふつうの `curl`。秘密(トークン、URL)は引数に置かず、curl の設定として標準入力で渡す。
 //! - 結果は HTTP の状態で決める。2xx は送信済み。408・429・5xx・curl の失敗・応答なしは、あとで再送する。

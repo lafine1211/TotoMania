@@ -544,7 +544,7 @@ fn draw_toto(fb: &mut Fb, t: &Text, app: &App, st: &Store, s: &Sale) {
         }
     };
     // 試合の少ないチームは、強さがまだ分からないので「?」を付ける
-    let name = |n: &str| if st.strength.games(n) < predict::FEW { format!("{n}?") } else { n.to_string() };
+    let name = |n: &str, games: u32| if games < predict::FEW { format!("{n}?") } else { n.to_string() };
     let rows = 7;
     let n = if goal { v.len() * 2 } else { v.len() };
     let from = app.game_sel.saturating_sub(rows / 2).min(n.saturating_sub(rows));
@@ -557,14 +557,15 @@ fn draw_toto(fb: &mut Fb, t: &Text, app: &App, st: &Store, s: &Sale) {
         t.draw_right(fb, 17.0, y, &(i + 1).to_string(), 12.0, DIM);
         let g = &v[if goal { i / 2 } else { i }];
         let p = if app.view == 0 { forecast(st, g) } else { g.share.clone() };
+        let known = st.strength.games(&g.home, &g.away);
         if goal {
-            let (team, side) = if i % 2 == 0 { (&g.home, "ホーム") } else { (&g.away, "アウェイ") };
-            t.draw(fb, 21.0, y, &fit(t, &name(team), 12.0, 72.0), 12.0, FG);
+            let (team, side) = if i % 2 == 0 { (name(&g.home, known.0), "ホーム") } else { (name(&g.away, known.1), "アウェイ") };
+            t.draw(fb, 21.0, y, &fit(t, &team, 12.0, 72.0), 12.0, FG);
             t.draw(fb, 96.0, y, side, 11.0, DIM);
             cells(fb, y, &p[i % 2 * 4..i % 2 * 4 + 4]);
         } else {
-            t.draw(fb, 21.0, y, &fit(t, &name(&g.home), 12.0, 92.0), 12.0, FG);
-            t.draw(fb, 238.0, y, &fit(t, &name(&g.away), 12.0, 78.0), 12.0, FG);
+            t.draw(fb, 21.0, y, &fit(t, &name(&g.home, known.0), 12.0, 92.0), 12.0, FG);
+            t.draw(fb, 238.0, y, &fit(t, &name(&g.away, known.1), 12.0, 78.0), 12.0, FG);
             cells(fb, y, &p);
         }
     }
@@ -728,7 +729,7 @@ const HELP: [&[&str]; 6] = [
         "totoGOALは強さだけです。けがや天気は見ません。",
         "「?」は、過去の試合が10より少ないチームです。",
         "1はホームの90分勝ち、2は90分負け、0はその他。",
-        "強さは、新しい結果を読んで自動で変わります。",
+        "強さは、配信と新しい結果で自動で変わります。",
         "BIG系は組を選べないので、予想はありません。",
     ],
     &[
@@ -751,7 +752,7 @@ const HELP: [&[&str]; 6] = [
 ];
 
 const ABOUT: [&[&str]; 3] = [
-    &["サッカーくじの繰越・期待払戻率・予想", "", "販売情報・対象試合・結果は、この端末が", "公式サイトから読みます。", "MITライセンス  github.com/lafine1211"],
+    &["サッカーくじの繰越・期待払戻率・予想", "販売情報・対象試合・結果は、この端末が", "公式サイトから読みます。", "チームの強さは、計算した値の配信を受け取ります。", "MITライセンス  github.com/lafine1211"],
     &[
         "2020年2月〜2026年12月の結果を調べました。",
         "期待払戻率が100%以上になった回は16回。",
@@ -763,8 +764,8 @@ const ABOUT: [&[&str]; 3] = [
     &[
         "予想は2019年までの試合で決め、2020年からの",
         "5,049試合で確かめました(締切時の投票の割合)。",
-        "いちばん確率の高い結果の的中 48.2%",
-        "mini toto 10組ずつ: 的中18.5%、回収率48.9%",
+        "いちばん確率の高い結果の的中 48.0%",
+        "mini toto 10組ずつ: 的中18.8%、回収率50.2%",
         "人気の組に寄るので、当たっても配当は低めです。",
         "100%を超える買い方は、見つかっていません。",
     ],
@@ -1446,7 +1447,7 @@ mod tests {
 
     /// 画面を PNG に書き出す: TOTOMANIA_PREVIEW_DIR=<フォルダ> cargo test -- --ignored preview
     #[test]
-    #[ignore = "writes PNG previews: set TOTOMANIA_PREVIEW_DIR"]
+    #[ignore = "画面の PNG を書き出すときだけ動かす"]
     fn preview() {
         let out = std::path::PathBuf::from(std::env::var("TOTOMANIA_PREVIEW_DIR").expect("TOTOMANIA_PREVIEW_DIR"));
         let t = font().expect("font");

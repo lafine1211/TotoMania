@@ -12,6 +12,8 @@ use std::time::{Duration, Instant};
 
 /// 売上の見込みに使う、直前の回の数。
 pub const HISTORY: usize = 10;
+/// 配信されたチームの強さを確かめる間隔。
+const RECEIVE: Duration = Duration::from_secs(6 * 3600);
 /// 直前の回を探すときに、さかのぼる回の上限。
 const LOOK_BACK: u32 = 24;
 
@@ -183,6 +185,16 @@ fn refresh(store: &Mutex<Store>, games_at: &mut Option<(u32, Instant)>, votes: b
     Ok(())
 }
 
+/// 配信されたチームの強さを読む。
+fn receive_strength(store: &Mutex<Store>) -> Result<(), String> {
+    let got = Strength::parse(&net::fetch(net::STRENGTH_URL)?).ok_or("配信された値を使えません")?;
+    let mut st = lock(store);
+    if st.strength.adopt(got) {
+        let _ = write("strength.json", &st.strength);
+    }
+    Ok(())
+}
+
 /// 終わった回の得点を 1 回分読み、チームの強さに反映する。読む回がなければ false。
 fn update_strength(store: &Mutex<Store>) -> Result<bool, String> {
     let (next, now) = {
@@ -265,6 +277,7 @@ pub fn loader(store: Arc<Mutex<Store>>, again: Arc<AtomicBool>) {
     let mut fails = 0;
     let mut tried: HashMap<u32, Instant> = HashMap::new();
     let mut strength_at: Option<Instant> = None;
+    let mut received_at: Option<Instant> = None;
     loop {
         // R を続けて押しても、30 秒に 1 回までにする
         let manual = again.swap(false, Ordering::SeqCst) && last_manual.is_none_or(|t| t.elapsed() >= Duration::from_secs(30));
@@ -314,6 +327,11 @@ pub fn loader(store: Arc<Mutex<Store>>, again: Arc<AtomicBool>) {
             tried.insert(r, Instant::now());
             let _ = load_result(&store, r);
             continue;
+        }
+        // 配信は 1 日 1 回。読めなくても、端末の値で予想できるので、次の時間まで待つ
+        if fails == 0 && received_at.is_none_or(|t| t.elapsed() >= RECEIVE) {
+            let _ = receive_strength(&store);
+            received_at = Some(Instant::now());
         }
         // 読む回がなくなったら、1 時間は確かめない
         if fails == 0 && strength_at.is_none_or(|t| t.elapsed() >= Duration::from_secs(3600)) {

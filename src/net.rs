@@ -1,10 +1,12 @@
-//! 公式サイトからの取得。続けて取るときは、2 秒以上あける。
+//! 公式サイトと、チームの強さの配信からの取得。続けて取るときは、2 秒以上あける。
 
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 const BASE: &str = "https://store.toto-dream.com/dcs/subos/screen/";
+/// 計算済みのチームの強さ。
+pub const STRENGTH_URL: &str = "https://raw.githubusercontent.com/lafine1211/TotoMania/data/strength.json";
 const GAP: Duration = Duration::from_secs(2);
 const USER_AGENT: &str = concat!("TotoMania/", env!("CARGO_PKG_VERSION"), " (CardputerZero)");
 
