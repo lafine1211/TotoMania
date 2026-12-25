@@ -12,6 +12,7 @@ mod predict;
 mod store;
 mod ui;
 mod wifi;
+mod winner;
 
 use lottery::{cancels_needed, rule, MAX_CANCEL, RULES};
 use page::{Game, Sale};
@@ -159,6 +160,9 @@ enum Screen {
     Detail,
     /// toto 系の、確率の高い組
     Picks,
+    /// WINNER の試合の一覧と、1 試合の選択肢
+    Winner,
+    Match,
     Results,
     Help,
     Settings,
@@ -187,6 +191,10 @@ struct App {
     game_sel: usize,
     /// toto 系の詳細に出す内容: 0 予想、1 投票の割合、2 日時
     view: usize,
+    /// WINNER の一覧で選んでいる試合(日付とチーム)。試合が減っても、別の試合に移らない。
+    match_key: Option<(String, String, String)>,
+    /// WINNER の詳細で、期待払戻率の代わりに確率を出す。
+    chance: bool,
     /// 結果の画面の、回とくじ。
     res_round: u32,
     res_kind: usize,
@@ -214,6 +222,8 @@ impl App {
             sel: 0,
             game_sel: 0,
             view: 0,
+            match_key: None,
+            chance: false,
             res_round: 0,
             res_kind: 0,
             asked: None,
@@ -436,7 +446,7 @@ fn draw_list(fb: &mut Fb, t: &Text, app: &App, st: &Store) {
     } else {
         waiting(fb, t, st);
     }
-    footer(fb, t, "F↑X↓ 選ぶ  Enter 開く  Tab BIG系/toto系  T 結果  R 再取得  P 設定  H 説明  N アプリについて  Q 終了");
+    footer(fb, t, "F↑X↓ 選ぶ  Enter 開く  Tab BIG系/toto系/WINNER  T 結果  R 再取得  P 設定  H 説明  N アプリについて  Q 終了");
 }
 
 fn draw_games(fb: &mut Fb, t: &Text, app: &App, st: &Store, round: u32, top: i32, rows: usize) {
@@ -666,6 +676,123 @@ fn draw_picks(fb: &mut Fb, t: &Text, app: &App, st: &Store) {
     footer(fb, t, "Z←C→ くじ  Esc戻る");
 }
 
+/// 締切前の WINNER の試合と、選んでいるものの番号。
+fn matches_on_sale<'a>(app: &App, st: &'a Store) -> (Vec<&'a winner::Match>, usize) {
+    let now = now_secs();
+    let v: Vec<_> = st.winner.iter().flat_map(|w| &w.1).filter(|m| m.left(now) > 0).collect();
+    let i = v.iter().position(|m| app.match_key.as_ref() == Some(&match_key(m))).unwrap_or(0);
+    (v, i)
+}
+
+fn match_key(m: &winner::Match) -> (String, String, String) {
+    (m.deadline.0.clone(), m.home.clone(), m.away.clone())
+}
+
+/// どちらかのチームの試合が少なく、強さがまだ分からない。
+fn unsure(st: &Store, m: &winner::Match) -> bool {
+    let (h, a) = st.strength.games(&m.home, &m.away);
+    h.min(a) < predict::FEW
+}
+
+fn choice_name(i: usize) -> String {
+    match winner::SCORES[i] {
+        Some((h, a)) => format!("{h}-{a}"),
+        None if i == 17 => "3-3〜".into(),
+        None => "4〜".into(),
+    }
+}
+
+fn date_text(ymd: &str, sec: i64) -> String {
+    format!("{}/{} {}:{:02}", ymd[4..6].trim_start_matches('0'), ymd[6..8].trim_start_matches('0'), sec / 3600, sec / 60 % 60)
+}
+
+/// WINNER の画面で、まだ見せる試合がないときの文。
+fn no_match(fb: &mut Fb, t: &Text, st: &Store) {
+    let (s, c) = match (&st.winner_error, &st.winner) {
+        (Some(e), _) => (e.clone(), ORANGE),
+        (None, None) => ("オッズを読み込んでいます…(10秒ほど)".into(), DIM),
+        (None, Some(_)) => ("いま販売中のサッカーの試合はありません".into(), DIM),
+    };
+    t.draw(fb, 6.0, 60.0, &fit(t, &s, 13.0, fb.w as f32 - 12.0), 13.0, c);
+}
+
+fn draw_winner(fb: &mut Fb, t: &Text, app: &App, st: &Store) {
+    header(fb, t, app, "WINNER");
+    let hint = "F↑X↓ 選ぶ  Enter 開く  Tab BIG系/toto系/WINNER  R 再取得  H 説明  Q 終了";
+    let right = fb.w as f32 - 4.0;
+    let (list, sel) = matches_on_sale(app, st);
+    if list.is_empty() {
+        no_match(fb, t, st);
+        return footer(fb, t, hint);
+    }
+    t.draw(fb, 4.0, 17.0, "締切", 12.0, DIM);
+    t.draw(fb, 84.0, 17.0, "試合", 12.0, DIM);
+    t.draw_right(fb, right, 17.0, "いちばん割安", 12.0, DIM);
+    let rows = 6;
+    let from = sel.saturating_sub(rows / 2).min(list.len().saturating_sub(rows));
+    for (k, m) in list[from..].iter().take(rows).enumerate() {
+        let y = 32 + k as i32 * 17;
+        if from + k == sel {
+            select(fb, y, 17);
+        }
+        let y = y as f32;
+        let o = m.outlook(&st.strength);
+        let best = (0..o.len()).filter_map(|i| Some((i, o[i].1?))).max_by(|a, b| a.1.total_cmp(&b.1));
+        let (s, c) = match best {
+            _ if unsure(st, m) => ("データ不足".into(), DIM),
+            None => ("—".into(), DIM),
+            Some((i, ev)) => (format!("{}{} {}", ["", "ホーム", "アウェイ"][match i { 6 => 1, 13 => 2, _ => 0 }], choice_name(i), percent(ev)), if ev >= winner::CHEAP { HI } else { FG }),
+        };
+        t.draw_right(fb, right, y, &s, 13.0, c);
+        t.draw(fb, 4.0, y + 1.0, &date_text(&m.deadline.0, m.deadline.1), 12.0, FG);
+        t.draw(fb, 84.0, y, &fit(t, &format!("{}-{}", m.home, m.away), 13.0, right - t.width(&s, 13.0) - 90.0), 13.0, FG);
+    }
+    let at = st.winner.as_ref().map_or("", |w| &w.0);
+    let (note, c) = match &st.winner_error {
+        Some(e) => (format!("{e}({at}の値)"), ORANGE),
+        None => (format!("{at}時点(公式)。%は期待払戻率。100%未満は損"), DIM),
+    };
+    t.draw(fb, 4.0, 136.0, &fit(t, &note, 12.0, right - 4.0), 12.0, c);
+    footer(fb, t, hint);
+}
+
+fn draw_match(fb: &mut Fb, t: &Text, app: &App, st: &Store) {
+    let (list, sel) = matches_on_sale(app, st);
+    let Some(m) = list.get(sel) else {
+        header(fb, t, app, "WINNER");
+        no_match(fb, t, st);
+        return footer(fb, t, "Esc戻る");
+    };
+    header(fb, t, app, &fit(t, &format!("{}-{}", m.home, m.away), 14.0, 170.0));
+    t.draw(fb, 4.0, 17.0, &format!("締切{} オッズ {}", date_text(&m.deadline.0, m.deadline.1), if app.chance { "確率" } else { "期待払戻率" }), 12.0, FG);
+    t.draw_right(fb, fb.w as f32 - 4.0, 17.0, &left_text(m.left(now_secs())), 12.0, HI);
+    let (o, unsure) = (m.outlook(&st.strength), unsure(st, m));
+    let heads = [format!("{} 勝ち", m.home), "引き分け".into(), format!("{} 勝ち", m.away)];
+    for (c, (head, range)) in heads.iter().zip([0..7, 14..18, 7..14]).enumerate() {
+        let x = c as f32 * 107.0;
+        t.draw(fb, x + 4.0, 32.0, &fit(t, head, 12.0, 98.0), 12.0, DIM);
+        for (k, i) in range.enumerate() {
+            let y = 46.0 + k as f32 * 15.0;
+            let (p, ev) = o[i];
+            let cheap = !unsure && ev.is_some_and(|e| e >= winner::CHEAP);
+            if cheap {
+                fb.rect(x as i32 + 2, y as i32 + 1, 102, 14, HI);
+            }
+            let ink = if cheap { BG } else { FG };
+            t.draw(fb, x + 4.0, y, &choice_name(i), 13.0, ink);
+            t.draw_right(fb, x + 68.0, y, &m.odds[i].map_or("—".into(), |v| if v < 100.0 { format!("{v:.1}") } else { format!("{v:.0}") }), 12.0, ink);
+            let s = if app.chance { format!("{:.1}", p * 100.0) } else { ev.map_or("—".into(), percent) };
+            t.draw_right(fb, x + 102.0, y, &s, 13.0, ink);
+        }
+    }
+    // 引き分けの列は 4 つしかないので、下に説明を入れる
+    let note: [&str; 3] = if unsure { ["過去の試合が", "少ないチーム。", "当てにならない"] } else { ["黄色=70%以上", "過去の回収率は", "約70%(損)"] };
+    for (i, l) in note.iter().enumerate() {
+        t.draw(fb, 111.0, 108.0 + i as f32 * 14.0, l, 11.0, if unsure { ORANGE } else { DIM });
+    }
+    footer(fb, t, "F↑X↓ 前/次の試合  B 期待払戻率/確率  R 再取得  Esc戻る");
+}
+
 fn draw_results(fb: &mut Fb, t: &Text, app: &App, st: &Store) {
     let name = RULES[app.res_kind].name;
     header(fb, t, app, &format!("{name} 第{}回の結果", app.res_round));
@@ -705,7 +832,7 @@ fn draw_results(fb: &mut Fb, t: &Text, app: &App, st: &Store) {
     footer(fb, t, "Z←C→ 前後の回  Tab くじ  Esc戻る");
 }
 
-const HELP: [&[&str]; 6] = [
+const HELP: [&[&str]; 7] = [
     &[
         "期待払戻率: 100円あたり平均で戻る割合です。",
         "ふつうは50%より低く、繰越(前の回から持ち越した",
@@ -742,6 +869,15 @@ const HELP: [&[&str]; 6] = [
         "BIG系は組を選べないので、予想はありません。",
     ],
     &[
+        "WINNERは、1試合の得点を当てるくじです。",
+        "期待払戻率=予想の確率×公式のオッズ。",
+        "70%以上は黄色。2025〜26年の937試合では、",
+        "黄色だけの回収率は70%(95%の幅60〜81%)、",
+        "全部買うと46%でした。どちらも損をします。",
+        "オッズは締切まで動きます。得点は90分間の",
+        "もの。「4〜」は、勝った側が4点以上です。",
+    ],
+    &[
         "知らせは3つ: 公式ページの中止の表示、期待払戻率",
         "100%以上、締切の24時間前と2時間前の確認。",
         "設定(P)で、アプリを閉じている間も確認できます。",
@@ -761,7 +897,7 @@ const HELP: [&[&str]; 6] = [
 ];
 
 const ABOUT: [&[&str]; 3] = [
-    &["サッカーくじの繰越・期待払戻率・予想", "販売情報・対象試合・結果は、この端末が", "公式サイトから読みます。", "チームの強さは、計算した値の配信を受け取ります。", "MITライセンス  github.com/lafine1211"],
+    &["サッカーくじの繰越・期待払戻率・予想", "販売情報・試合・結果・オッズは、この端末が", "公式サイトから読みます。", "チームの強さは、計算した値の配信を受け取ります。", "MITライセンス  github.com/lafine1211"],
     &[
         "2020年2月〜2026年12月の結果を調べました。",
         "期待払戻率が100%以上になった回は16回。",
@@ -898,6 +1034,8 @@ fn draw(fb: &mut Fb, t: &Text, app: &App, st: &Store) {
         Screen::List => draw_list(fb, t, app, st),
         Screen::Detail => draw_detail(fb, t, app, st),
         Screen::Picks => draw_picks(fb, t, app, st),
+        Screen::Winner => draw_winner(fb, t, app, st),
+        Screen::Match => draw_match(fb, t, app, st),
         Screen::Results => draw_results(fb, t, app, st),
         Screen::Help => draw_text_page(fb, t, app, "説明", &HELP),
         Screen::About => draw_text_page(fb, t, app, "アプリについて", &ABOUT),
@@ -1167,16 +1305,34 @@ fn handle(app: &mut App, st: &mut Store, k: u16, again: &AtomicBool) {
                 app.res_round += 1;
             }
         }
-        (Screen::List, KEY_TAB) => {
-            app.toto = !app.toto;
+        (Screen::List | Screen::Winner, KEY_TAB) => {
+            // BIG 系 → toto 系 → WINNER の順に回る
+            (app.screen, app.toto) = match (app.screen, app.toto) {
+                (Screen::List, false) => (Screen::List, true),
+                (Screen::List, true) => (Screen::Winner, false),
+                _ => (Screen::List, false),
+            };
             app.sel = 0;
         }
+        (Screen::Winner | Screen::Match, KEY_UP | KEY_DOWN) => {
+            let (v, i) = matches_on_sale(app, st);
+            app.match_key = v.get(step(i, v.len())).map(|m| match_key(m));
+        }
+        (Screen::Winner, KEY_ENTER) => {
+            let (v, i) = matches_on_sale(app, st);
+            if let Some(m) = v.get(i) {
+                app.match_key = Some(match_key(m));
+                app.screen = Screen::Match;
+            }
+        }
+        (Screen::Match, KEY_ESC | KEY_ENTER) => app.screen = Screen::Winner,
+        (Screen::Match, KEY_B) => app.chance = !app.chance,
         (Screen::List, KEY_UP | KEY_DOWN) => app.sel = step(app.sel, sales(app, st).len()),
         (Screen::List, KEY_ENTER) => {
             app.game_sel = 0;
             app.screen = Screen::Detail;
         }
-        (Screen::List, KEY_ESC) => STOP.store(true, Ordering::SeqCst),
+        (Screen::List | Screen::Winner, KEY_ESC) => STOP.store(true, Ordering::SeqCst),
         (Screen::Detail, KEY_ESC) => app.screen = Screen::List,
         (Screen::Picks, KEY_ESC | KEY_ENTER) => app.screen = Screen::Detail,
         (Screen::Detail, KEY_ENTER) if app.toto => app.screen = Screen::Picks,
@@ -1277,6 +1433,7 @@ fn main() {
         app.sel = app.sel.min(sales(&app, &st).len().saturating_sub(1));
         app.game_sel = app.game_sel.min(row_count(&app, &st).saturating_sub(1));
         ask_result(&mut app, &mut st);
+        st.winner_open = !asleep && matches!(app.screen, Screen::Winner | Screen::Match);
         if check_alerts(&mut app, &st) {
             last_input = Instant::now();
             app.banner_hold |= asleep;
@@ -1383,6 +1540,24 @@ mod tests {
     }
 
     #[test]
+    fn tab_goes_around_and_the_selected_match_stays() {
+        let (mut app, mut st) = (App::new(), sample());
+        press(&mut app, &mut st, &[KEY_TAB, KEY_TAB]);
+        assert_eq!((app.screen, app.toto), (Screen::Winner, false));
+        press(&mut app, &mut st, &[KEY_ENTER, KEY_X]);
+        assert_eq!(app.screen, Screen::Winner, "読み込む前は開かない");
+        st.winner = Some(("20:54".into(), [("広島", "柏"), ("鹿島", "甲府"), ("札幌", "新チーム")].map(|(h, a)| winner::tests::sample(h, a)).into()));
+        press(&mut app, &mut st, &[KEY_X, KEY_ENTER, KEY_B]);
+        assert_eq!((app.screen, matches_on_sale(&app, &st).1, app.chance), (Screen::Match, 1, true));
+        st.winner.as_mut().unwrap().1[0].deadline.0 = "20200101".into();
+        let (v, i) = matches_on_sale(&app, &st);
+        assert_eq!((v.len(), v[i].home.as_str()), (2, "鹿島"), "締切を過ぎた試合が消えても、選んだ試合のまま");
+        assert!(!unsure(&st, v[0]) && unsure(&st, v[1]));
+        press(&mut app, &mut st, &[KEY_H, KEY_ESC, KEY_ESC, KEY_TAB]);
+        assert_eq!((app.screen, app.toto), (Screen::List, false));
+    }
+
+    #[test]
     fn picks_are_sorted_and_carry_the_expected_popularity() {
         let st = sample();
         let p = picks(&st, &st.votes["mini toto-A組"]);
@@ -1465,7 +1640,7 @@ mod tests {
         let (mut app, mut st) = (App::new(), sample());
         // TOTOMANIA_LIVE があれば、公式サイトから読んだ内容で描く
         if std::env::var("TOTOMANIA_LIVE").is_ok() {
-            let s = Arc::new(Mutex::new(Store { strength: predict::Strength::bundled(), ..Default::default() }));
+            let s = Arc::new(Mutex::new(Store { winner_open: true, strength: predict::Strength::bundled(), ..Default::default() }));
             let s2 = s.clone();
             std::thread::spawn(move || store::loader(s2, Arc::new(AtomicBool::new(false))));
             let t0 = Instant::now();
@@ -1473,7 +1648,7 @@ mod tests {
                 std::thread::sleep(Duration::from_millis(500));
                 let g = lock(&s);
                 assert!(g.error.is_none(), "{:?}", g.error);
-                if !g.votes.is_empty() && g.big.iter().filter_map(|x| g.outlook(x)).filter(|o| o.table.is_some()).count() == 3 && !g.toto.is_empty() {
+                if g.winner.is_some() && !g.votes.is_empty() && g.big.iter().filter_map(|x| g.outlook(x)).filter(|o| o.table.is_some()).count() == 3 && !g.toto.is_empty() {
                     break;
                 }
                 assert!(t0.elapsed() < Duration::from_secs(150), "時間切れ");
@@ -1532,6 +1707,21 @@ mod tests {
         shot(&app, &st, "09_about1");
         app.page = 2;
         shot(&app, &st, "09_about2");
+        let mut a = App::new();
+        press(&mut a, &mut st, &[KEY_TAB, KEY_TAB]);
+        if st.winner.is_none() {
+            let mut v: Vec<_> = [("広島", "柏"), ("鹿島", "甲府"), ("横浜FM", "G大阪"), ("札幌", "新チーム"), ("名古屋", "浦和"), ("町田", "神戸"), ("京都", "福岡")].map(|(h, a)| winner::tests::sample(h, a)).into();
+            v[2].odds[6] = Some(1234.5);
+            v[2].odds[17] = None;
+            st.winner = Some(("20:54".into(), v));
+        }
+        shot(&a, &st, "14_winner_list");
+        press(&mut a, &mut st, &[KEY_ENTER]);
+        shot(&a, &st, "14_winner_match1");
+        press(&mut a, &mut st, &[KEY_X, KEY_X, KEY_B]);
+        shot(&a, &st, "14_winner_match3");
+        press(&mut a, &mut st, &[KEY_X, KEY_B]);
+        shot(&a, &st, "14_winner_match4");
         let mut old = Store { strength: predict::Strength::default(), received: true, ..sample() };
         let mut a = App::new();
         press(&mut a, &mut old, &[KEY_TAB]);

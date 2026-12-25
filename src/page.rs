@@ -1,17 +1,16 @@
 //! 公式サイトのページの読み取り。ページの作りが変わって読めないときは、推測せずにエラーにする。
 
 use crate::lottery::{Rule, RULES};
-use regex::Regex;
 use serde::{Deserialize, Serialize};
-use std::sync::OnceLock;
 use unicode_normalization::UnicodeNormalization;
 
 macro_rules! re {
     ($s:expr) => {{
-        static R: OnceLock<Regex> = OnceLock::new();
-        R.get_or_init(|| Regex::new($s).expect("regex"))
+        static R: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+        R.get_or_init(|| regex::Regex::new($s).expect("regex"))
     }};
 }
+pub(crate) use re;
 
 /// 販売中のくじ 1 つ。
 #[derive(Clone, Debug, PartialEq)]
@@ -206,7 +205,7 @@ pub struct Played {
 }
 
 /// くじの結果に出る略称のうち、時期によって表記の違うものをそろえる。
-fn team(s: &str) -> String {
+pub fn team(s: &str) -> String {
     let s: String = s.split_whitespace().collect();
     match s.as_str() {
         "F東京" => "FC東京".into(),

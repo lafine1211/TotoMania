@@ -174,7 +174,7 @@ impl Strength {
     }
 
     /// 得点の組ごとの確率 [ホームの得点][アウェイの得点]。
-    fn scores(&self, home: &str, away: &str) -> [[f64; GOALS]; GOALS] {
+    pub fn scores(&self, home: &str, away: &str) -> [[f64; GOALS]; GOALS] {
         let (lx, ly) = self.mean_goals(home, away);
         let row = |l: f64| {
             let l = l.clamp(0.05, 6.0);
@@ -267,7 +267,7 @@ pub fn best(sets: &[Vec<(String, f64)>], n: usize) -> Vec<(Vec<String>, f64)> {
 pub const SYMBOLS: [&str; 3] = ["1", "0", "2"];
 
 #[cfg(test)]
-mod tests {
+pub mod tests {
     use super::*;
 
     fn played(date: &str, home: &str, away: &str, x: u32, y: u32) -> Played {
@@ -278,12 +278,18 @@ mod tests {
         Strength { next: 1, all: Pool { m: 1.2f64.ln(), h: 0.1, ..Default::default() }, ..Default::default() }
     }
 
-    /// 独立に作った計算との照合。
-    #[test]
-    fn matches_reference_values() {
+    /// 照合に使う、作り物の 4 試合を反映した強さ。
+    pub fn reference() -> Strength {
         let mut s = empty();
         s.add_round(1, vec![played("20300108", "乙", "丙", 1, 1), played("20300101", "甲", "乙", 3, 0)]);
         s.add_round(2, vec![played("20300115", "丙", "甲", 0, 8), played("20300122", "甲", "丙", 2, 1)]);
+        s
+    }
+
+    /// 独立に作った計算との照合。
+    #[test]
+    fn matches_reference_values() {
+        let s = reference();
         assert_eq!(s.next, 3);
         let near = |a: f64, b: f64| assert!((a - b).abs() < 1e-9, "{a} {b}");
         let (a, b) = s.mean_goals("甲", "乙");

@@ -3,7 +3,7 @@
 use crate::lottery::{self, MAX_CANCEL, RULES};
 use crate::page::{self, Game, Outcome, Sale, Vote};
 use crate::predict::Strength;
-use crate::{jst_secs, net, wifi};
+use crate::{jst_secs, net, wifi, winner};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -38,6 +38,11 @@ pub struct Store {
     /// 結果を読めなかった理由。
     pub result_error: Option<String>,
     pub got: Option<Instant>,
+    /// WINNER の画面を開いている間だけ、オッズを読む。
+    pub winner_open: bool,
+    /// 読んだオッズ: (公式の「何時何分時点」, 試合)。まだ読んでいなければ None。
+    pub winner: Option<(String, Vec<winner::Match>)>,
+    pub winner_error: Option<String>,
     /// 中止の印を付けた試合(回 → 試合の名前)。
     pub marks: BTreeMap<u32, BTreeSet<String>>,
 }
@@ -286,6 +291,7 @@ pub fn loader(store: Arc<Mutex<Store>>, again: Arc<AtomicBool>) {
     let mut tried: HashMap<u32, Instant> = HashMap::new();
     let mut strength_at: Option<Instant> = None;
     let mut receive_at = Instant::now();
+    let mut winner_at = Instant::now();
     loop {
         // R を続けて押しても、30 秒に 1 回までにする
         let manual = again.swap(false, Ordering::SeqCst) && last_manual.is_none_or(|t| t.elapsed() >= Duration::from_secs(30));
@@ -293,6 +299,17 @@ pub fn loader(store: Arc<Mutex<Store>>, again: Arc<AtomicBool>) {
             last_manual = Some(Instant::now());
             games_at = None;
             tried.clear();
+            winner_at = Instant::now();
+        }
+        // 公式の更新は 5 分ごと。画面を開いたときは、ほかの取得より先に読む
+        if lock(&store).winner_open && Instant::now() >= winner_at {
+            let got = net::fetch(&net::winner_odds_url()).and_then(|h| winner::parse(&h));
+            let mut st = lock(&store);
+            winner_at = Instant::now() + Duration::from_secs(if got.is_ok() { 300 } else { 60 });
+            match got {
+                Ok(w) => (st.winner, st.winner_error) = (Some(w), None),
+                Err(e) => st.winner_error = Some(e),
+            }
         }
         if manual || Instant::now() >= next {
             lock(&store).loading = true;

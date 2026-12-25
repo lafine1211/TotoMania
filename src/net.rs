@@ -29,6 +29,11 @@ pub fn big_result_url(round: u32) -> String {
     format!("{BASE}pi05/spin014/PGSPIN01401LnkHoldCntLotResultLstBIG.form?holdCntId={round:04}")
 }
 
+/// 販売中の WINNER の、全部の選択肢のオッズ。
+pub fn winner_odds_url() -> String {
+    format!("{BASE}pl37/spsl023/PGSPSL02301InitGetWinnerOdds.form")
+}
+
 /// 続けて通信に失敗した回数(取得に成功すると 0)。
 pub static FAILS: AtomicU32 = AtomicU32::new(0);
 
@@ -39,7 +44,7 @@ pub fn fetch(url: &str) -> Result<String, String> {
         std::thread::sleep(rest);
     }
     let out = std::process::Command::new("curl")
-        .args(["-sSfL", "--compressed", "--connect-timeout", "10", "--max-time", "45", "--max-filesize", "4194304", "-A", USER_AGENT, url])
+        .args(["-sSfL", "--compressed", "--connect-timeout", "10", "--max-time", "45", "--max-filesize", "8388608", "-A", USER_AGENT, url])
         .output();
     *last = Some(Instant::now());
     let out = out.map_err(|e| format!("curlを使えません: {e}"))?;
