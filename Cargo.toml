@@ -1,6 +1,6 @@
 [package]
 name = "totomania"
-version = "0.4.1"
+version = "0.4.2"
 edition = "2021"
 description = "Carryover, expected return and forecasts of Japanese football lotteries, for CardputerZero"
 license = "MIT"
