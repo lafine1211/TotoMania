@@ -80,12 +80,8 @@ fn load_settings() {
 }
 
 fn save_settings() -> std::io::Result<()> {
-    let p = settings_path();
-    if let Some(d) = p.parent() {
-        std::fs::create_dir_all(d)?;
-    }
     let v = serde_json::json!({ "remind": REMIND.load(Ordering::SeqCst), "wifi_reset": wifi::ENABLED.load(Ordering::SeqCst), "sleep_secs": SLEEP_SECS.load(Ordering::SeqCst), "muted": MUTED.load(Ordering::SeqCst), "volume": VOLUME.load(Ordering::SeqCst) });
-    std::fs::write(p, v.to_string())
+    store::write_to(&settings_path(), &v)
 }
 
 // ---------- 時刻と文字の形 ----------
@@ -210,6 +206,8 @@ struct App {
     /// 画面が暗い間に出た知らせは、次にキーを押すまで消さない。
     banner_hold: bool,
     alerted: BTreeSet<String>,
+    /// 変えた設定と中止の印を、保存する時刻。
+    save_at: Option<Instant>,
     status: Status,
 }
 
@@ -236,6 +234,7 @@ impl App {
             banner: None,
             banner_hold: false,
             alerted: BTreeSet::new(),
+            save_at: None,
             status: Status::default(),
         }
     }
@@ -1220,12 +1219,21 @@ fn change_setting(app: &mut App, k: u16) {
             return;
         }
     }
-    keep_settings(app);
+    keep(app);
 }
 
-fn keep_settings(app: &mut App) {
+/// 続けて変えることが多いので、最後に変えてから 3 秒後か、アプリを閉じるときに、まとめて保存する。
+fn keep(app: &mut App) {
+    app.save_at = Some(Instant::now() + Duration::from_secs(3));
+}
+
+fn save_changes(app: &mut App, st: &Store) {
+    app.save_at = None;
     if let Err(e) = save_settings() {
         app.say(format!("設定を保存できません: {e}"));
+    }
+    if let Err(e) = store::save_marks(&st.marks) {
+        app.say(format!("中止の印を保存できません: {e}"));
     }
 }
 
@@ -1251,14 +1259,14 @@ fn handle(app: &mut App, st: &mut Store, k: u16, again: &AtomicBool) {
         (_, KEY_Q) => STOP.store(true, Ordering::SeqCst),
         (_, KEY_M) => {
             MUTED.fetch_xor(true, Ordering::SeqCst);
-            keep_settings(app);
+            keep(app);
         }
         (_, KEY_V) => {
             VOLUME.store((VOLUME.load(Ordering::SeqCst) + 1) % VOLUMES.len() as u32, Ordering::SeqCst);
             if let Some(v) = volume() {
                 play(SOUND_CHECK, v);
             }
-            keep_settings(app);
+            keep(app);
         }
         (_, KEY_R) => {
             again.store(true, Ordering::SeqCst);
@@ -1350,9 +1358,7 @@ fn handle(app: &mut App, st: &mut Store, k: u16, again: &AtomicBool) {
                 return;
             }
             st.toggle(round, &g);
-            if let Err(e) = store::save_marks(&st.marks) {
-                app.say(format!("中止の印を保存できません: {e}"));
-            }
+            keep(app);
         }
         _ => {}
     }
@@ -1441,6 +1447,9 @@ fn main() {
             backlight.on();
             dirty = true;
         }
+        if app.save_at.is_some_and(|t| Instant::now() >= t) {
+            save_changes(&mut app, &st);
+        }
         if status_at.elapsed() >= Duration::from_secs(10) {
             app.status = read_status();
             status_at = Instant::now();
@@ -1461,6 +1470,12 @@ fn main() {
         }
         std::thread::sleep(Duration::from_millis(40));
     }
+    let mut st = lock(&store);
+    if app.save_at.is_some() {
+        save_changes(&mut app, &st);
+    }
+    store::save_results(&mut st);
+    drop(st);
     // ランチャーの画面が戻るまで数秒かかるので、終了していることを出しておく
     backlight.on();
     fb.clear(BG);

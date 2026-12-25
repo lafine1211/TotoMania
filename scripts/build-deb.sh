@@ -64,6 +64,7 @@ set -e
 case \"\$1\" in
   remove|purge)
     rm -rf /dev/shm/totomania
+    rm -f /run/user/*/totomania-check.json
     for d in /root /home/*; do
       rm -rf \"\$d/.local/share/totomania\" \"\$d/.config/totomania\"
       rm -f \"\$d/.config/systemd/user/timers.target.wants/totomania-check.timer\"

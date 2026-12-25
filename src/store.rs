@@ -5,7 +5,7 @@ use crate::page::{self, Game, Outcome, Sale, Vote};
 use crate::predict::Strength;
 use crate::{jst_secs, net, wifi, winner};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -26,6 +26,8 @@ pub struct Store {
     pub games: HashMap<String, Vec<Game>>,
     /// 読んだ結果(回 → くじごとの結果)。空は、BIG 系の販売がなかった回。
     pub results: BTreeMap<u32, Vec<Outcome>>,
+    /// 読んだ結果に、まだ保存していないものがある。
+    pub results_unsaved: bool,
     /// toto 系の投票状況(くじの名前 → 試合)。
     pub votes: HashMap<String, Vec<Vote>>,
     pub strength: Strength,
@@ -126,14 +128,22 @@ pub fn data_dir() -> PathBuf {
     crate::home_dir().join(".local/share/totomania")
 }
 
-/// 別の名前で書いてから置き換える(途中で電源が切れても、前の内容が残る)。
 pub fn write(name: &str, v: &impl serde::Serialize) -> std::io::Result<()> {
-    let path = &data_dir().join(name);
+    write_to(&data_dir().join(name), v)
+}
+
+/// 別の名前で書いてから置き換える(途中で電源が切れても、前の内容が残る)。
+/// SD カードを傷めないように、中身が同じなら書かない。
+pub fn write_to(path: &Path, v: &impl serde::Serialize) -> std::io::Result<()> {
+    let new = serde_json::to_vec(v)?;
+    if std::fs::read(path).is_ok_and(|old| old == new) {
+        return Ok(());
+    }
     if let Some(d) = path.parent() {
         std::fs::create_dir_all(d)?;
     }
     let tmp = path.with_extension("tmp");
-    std::fs::write(&tmp, serde_json::to_vec(v)?)?;
+    std::fs::write(&tmp, new)?;
     std::fs::rename(tmp, path)
 }
 
@@ -246,8 +256,15 @@ fn load_result(store: &Mutex<Store>, round: u32) -> Result<bool, String> {
     while st.results.len() > 60 {
         st.results.pop_first();
     }
-    let _ = write("results.json", &st.results);
+    st.results_unsaved = true;
     Ok(true)
+}
+
+/// 読んだ結果を保存する。何回分も続けて読むので、1 回分ごとには書かない。
+pub fn save_results(st: &mut Store) {
+    if std::mem::take(&mut st.results_unsaved) {
+        let _ = write("results.json", &st.results);
+    }
 }
 
 /// 売上の見込みに足りない、いちばん新しい回。
@@ -276,9 +293,14 @@ pub fn refresh_all(store: &Mutex<Store>) -> Result<(), String> {
     let mut tried = HashMap::new();
     loop {
         let miss = missing_result(&lock(store), &tried);
-        let Some(r) = miss else { return Ok(()) };
-        tried.insert(r, Instant::now());
-        load_result(store, r)?;
+        let got = miss.map(|r| {
+            tried.insert(r, Instant::now());
+            load_result(store, r)
+        });
+        if !matches!(got, Some(Ok(_))) {
+            save_results(&mut lock(store));
+            return got.map_or(Ok(()), |r| r.map(|_| ()));
+        }
     }
 }
 
@@ -353,6 +375,7 @@ pub fn loader(store: Arc<Mutex<Store>>, again: Arc<AtomicBool>) {
             let _ = load_result(&store, r);
             continue;
         }
+        save_results(&mut lock(&store));
         // 配信は 1 日 1 回。読めなくても、端末の値で予想できる
         if fails == 0 && Instant::now() >= receive_at {
             receive_at = Instant::now() + if receive_strength(&store).is_ok() { RECEIVE } else { RECEIVE_AGAIN };
@@ -376,6 +399,24 @@ pub mod tests {
 
     pub fn game(i: usize) -> Game {
         Game { date: "05/11".into(), time: "14:00".into(), home: format!("ホーム{i}"), away: format!("アウェイ{i}"), off: false }
+    }
+
+    #[test]
+    fn the_same_content_is_not_written_again() {
+        use std::os::unix::fs::MetadataExt;
+        let p = std::env::temp_dir().join(format!("totomania-write-{}.json", std::process::id()));
+        // 書けば別のファイルに置き換わるので、番号で分かる。消したばかりの番号は再び使われるため、開いたままにする
+        let write = |v: &Strength| {
+            write_to(&p, v).unwrap();
+            std::fs::File::open(&p).unwrap()
+        };
+        let mut v = Strength::bundled();
+        let ino = |f: &std::fs::File| f.metadata().unwrap().ino();
+        let (a, b) = (write(&v), write(&Strength::bundled()));
+        assert_eq!(ino(&a), ino(&b));
+        v.next += 1;
+        assert_ne!(ino(&a), ino(&write(&v)));
+        let _ = std::fs::remove_file(p);
     }
 
     /// 作り物の 1 回分と、直前 10 回の結果。

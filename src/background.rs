@@ -5,8 +5,8 @@ use crate::store::{self, Store};
 use crate::{notify, ui};
 use serde::{Deserialize, Serialize};
 use std::fs::{File, OpenOptions};
-use std::io::{Read, Seek, Write};
 use std::os::fd::AsRawFd;
+use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
@@ -49,8 +49,33 @@ fn due(p: Option<Plan>, now: i64) -> bool {
 /// 画面のアプリと裏の確認が、同時に動かないようにする。持っている間だけ有効。
 pub struct Lock(#[allow(dead_code)] File);
 
+fn whole_file() -> libc::flock {
+    let mut l: libc::flock = unsafe { std::mem::zeroed() };
+    l.l_type = libc::F_WRLCK as _;
+    l.l_whence = libc::SEEK_SET as _;
+    l
+}
+
+/// ファイルには何も書かない(持ち主は OS が覚えている)。同じファイルを閉じると外れるので、1 つのプロセスで 2 度開かない。
 fn try_lock(f: &File) -> bool {
-    unsafe { libc::flock(f.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) == 0 }
+    unsafe { libc::fcntl(f.as_raw_fd(), libc::F_SETLK, &whole_file()) == 0 }
+}
+
+/// いま持っているプロセスの番号。
+fn holder(f: &File) -> Option<i32> {
+    let mut l = whole_file();
+    let ok = unsafe { libc::fcntl(f.as_raw_fd(), libc::F_GETLK, &mut l) == 0 };
+    (ok && l.l_type != libc::F_UNLCK as libc::c_short && l.l_pid > 0).then_some(l.l_pid)
+}
+
+fn is_check(pid: i32) -> bool {
+    std::fs::read(format!("/proc/{pid}/cmdline")).is_ok_and(|b| b.split(|c| *c == 0).any(|a| a == b"--check"))
+}
+
+/// 前に読んだ時刻の置き場所。30 分ごとに変わるので、メモリ上のフォルダに置く(再起動で消えたら、読み直すだけ)。
+fn plan_path() -> PathBuf {
+    let dir = PathBuf::from(format!("/run/user/{}", unsafe { libc::getuid() }));
+    if dir.is_dir() { dir.join("totomania-check.json") } else { store::data_dir().join("check.json") }
 }
 
 fn lock_file() -> Option<File> {
@@ -59,18 +84,17 @@ fn lock_file() -> Option<File> {
     OpenOptions::new().read(true).write(true).create(true).truncate(false).open(p).ok()
 }
 
-fn write_owner(f: &mut File, s: &str) {
-    let _ = f.set_len(0).and_then(|_| f.rewind()).and_then(|_| f.write_all(s.as_bytes()));
-}
-
 /// 画面のアプリが使う。裏の確認が動いていれば、止めて代わる(送りかけの通知は、あとで送り直される)。
 pub fn take_over() -> Option<Lock> {
-    let mut f = lock_file()?;
+    let f = lock_file()?;
     if !try_lock(&f) {
-        let mut s = String::new();
-        f.read_to_string(&mut s).ok()?;
-        let pid: i32 = s.strip_prefix("check ")?.trim().parse().ok()?;
-        unsafe { libc::kill(pid, libc::SIGTERM) };
+        // 調べる間に終わっていれば、持ち主はいない
+        if let Some(pid) = holder(&f) {
+            if !is_check(pid) {
+                return None;
+            }
+            unsafe { libc::kill(pid, libc::SIGTERM) };
+        }
         let t = Instant::now();
         while !try_lock(&f) {
             if t.elapsed() > Duration::from_secs(3) {
@@ -79,7 +103,6 @@ pub fn take_over() -> Option<Lock> {
             std::thread::sleep(Duration::from_millis(50));
         }
     }
-    write_owner(&mut f, "app");
     Some(Lock(f))
 }
 
@@ -115,15 +138,14 @@ pub fn take_missed(now: i64) -> Vec<Missed> {
 
 /// `totomania --check` の中身。終了コードを返す。
 pub fn run() -> i32 {
-    let Some(mut f) = lock_file() else { return 1 };
+    let Some(f) = lock_file() else { return 1 };
     if !try_lock(&f) {
         return 0; // 画面のアプリが開いている間は、そちらに任せる
     }
-    write_owner(&mut f, &format!("check {}", std::process::id()));
     let _lock = Lock(f);
     notify::retry_now();
     let now = crate::now_secs();
-    let plan: Option<Plan> = store::read("check.json");
+    let plan: Option<Plan> = std::fs::read(plan_path()).ok().and_then(|b| serde_json::from_slice(&b).ok());
     if !due(plan, now) {
         return 0;
     }
@@ -154,7 +176,7 @@ pub fn run() -> i32 {
             let _ = h.join();
         }
     }
-    let _ = store::write("check.json", &Plan { deadline, at: now });
+    let _ = store::write_to(&plan_path(), &Plan { deadline, at: now });
     0
 }
 
@@ -180,10 +202,35 @@ mod tests {
     fn the_lock_is_exclusive() {
         let p = std::env::temp_dir().join(format!("totomania-lock-{}", std::process::id()));
         let open = || OpenOptions::new().read(true).write(true).create(true).truncate(false).open(&p).unwrap();
-        let (a, b) = (open(), open());
-        assert!(try_lock(&a) && !try_lock(&b));
-        drop(a);
-        assert!(try_lock(&b));
+        let f = open();
+        // 別のプロセスに持たせる。分かれたあとの子は、OS の呼び出しだけを使う
+        let (mut ready, fd) = ([0i32; 2], f.as_raw_fd());
+        let l = whole_file();
+        let child = unsafe {
+            assert_eq!(libc::pipe(ready.as_mut_ptr()), 0);
+            let pid = libc::fork();
+            if pid == 0 {
+                let ok = [u8::from(libc::fcntl(fd, libc::F_SETLK, &l) == 0)];
+                libc::write(ready[1], ok.as_ptr().cast(), 1);
+                loop {
+                    libc::pause();
+                }
+            }
+            pid
+        };
+        assert!(child > 0);
+        let mut got = [0u8];
+        unsafe { libc::read(ready[0], got.as_mut_ptr().cast(), 1) };
+        let (free, who) = (try_lock(&f), holder(&f));
+        unsafe {
+            libc::kill(child, libc::SIGKILL);
+            libc::waitpid(child, std::ptr::null_mut(), 0);
+            libc::close(ready[0]);
+            libc::close(ready[1]);
+        }
+        assert_eq!((got[0], free, who), (1, false, Some(child)));
+        assert!(holder(&f).is_none() && try_lock(&f), "持っていたプロセスが終われば取れる");
+        assert_eq!(f.metadata().unwrap().len(), 0, "ファイルには書かない");
         let _ = std::fs::remove_file(p);
     }
 }

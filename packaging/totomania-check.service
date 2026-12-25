@@ -7,3 +7,6 @@ ExecStart=/usr/bin/totomania --check
 TimeoutStartSec=300
 Nice=10
 NoNewPrivileges=true
+# 30 分ごとの開始と終了は記録せず、失敗だけを残す(SD カードへの書き込みを減らす)
+LogLevelMax=warning
+SyslogLevel=warning
