@@ -92,15 +92,20 @@ pub fn unpack(c: u16) -> (f32, f32, f32) {
     (((c >> 11) & 0x1f) as f32 * 255.0 / 31.0, ((c >> 5) & 0x3f) as f32 * 255.0 / 63.0, (c & 0x1f) as f32 * 255.0 / 31.0)
 }
 
-pub const BG: u16 = rgb(0, 0, 0);
-pub const FG: u16 = rgb(235, 235, 235);
-pub const DIM: u16 = rgb(130, 130, 130);
+/// 芝の色。濃い緑 2 色のしまにして、文字の読みやすさを保つ。
+pub const BG: u16 = rgb(0, 34, 18);
+pub const TURF: u16 = rgb(0, 43, 23);
+/// 芝に引いた線。文字のじゃまにならない明るさにする。
+pub const LINE: u16 = rgb(24, 78, 50);
+pub const HEAD: u16 = rgb(0, 96, 52);
+pub const FG: u16 = rgb(245, 245, 245);
+pub const DIM: u16 = rgb(150, 185, 165);
 /// 画面下の操作の案内。小さい文字でも読めるよう、DIM より明るくする。
-pub const FOOT: u16 = rgb(205, 205, 205);
+pub const FOOT: u16 = rgb(215, 230, 220);
 pub const HI: u16 = rgb(255, 210, 0);
-pub const SEL: u16 = rgb(30, 60, 110);
-pub const BAR: u16 = rgb(40, 40, 40);
-pub const RED: u16 = rgb(230, 60, 60);
+pub const SEL: u16 = rgb(0, 112, 62);
+pub const BAR: u16 = rgb(0, 62, 36);
+pub const RED: u16 = rgb(255, 90, 80);
 pub const GREEN: u16 = rgb(60, 200, 90);
 /// 注意を引く橙。
 pub const ORANGE: u16 = rgb(240, 150, 40);

@@ -256,11 +256,74 @@ fn row_count(app: &App, st: &Store) -> usize {
 
 // ---------- 描画 ----------
 
+/// 円の線、または塗りつぶし(`inner` が 0)。
+fn ring(fb: &mut Fb, cx: f32, cy: f32, outer: f32, inner: f32, c: u16) {
+    for y in (cy - outer) as i32 - 1..=(cy + outer) as i32 + 1 {
+        for x in (cx - outer) as i32 - 1..=(cx + outer) as i32 + 1 {
+            let d = ((x as f32 - cx).powi(2) + (y as f32 - cy).powi(2)).sqrt();
+            let a = (outer - d + 0.5).clamp(0.0, 1.0) * if inner > 0.0 { (d - inner + 0.5).clamp(0.0, 1.0) } else { 1.0 };
+            fb.blend(x, y, c, a);
+        }
+    }
+}
+
+/// 背景のサッカー場: 芝のしま、中央の線と円、両側のペナルティエリア。
+fn pitch(fb: &mut Fb) {
+    let (w, h) = (fb.w as i32, fb.h as i32);
+    fb.clear(BG);
+    for i in (0..w / 32 + 1).step_by(2) {
+        fb.rect(i * 32, 0, 32, h, TURF);
+    }
+    let cy = (16 + h - 17) / 2;
+    fb.rect(w / 2, 16, 1, h - 33, LINE);
+    ring(fb, w as f32 / 2.0, cy as f32, 34.5, 33.5, LINE);
+    for x in [0, w - 36] {
+        fb.rect(x, cy - 40, 36, 1, LINE);
+        fb.rect(x, cy + 40, 36, 1, LINE);
+        fb.rect(if x == 0 { 35 } else { x }, cy - 40, 1, 81, LINE);
+    }
+}
+
+/// 見出しのサッカーボール。
+fn ball(fb: &mut Fb, cx: f32, cy: f32) {
+    ring(fb, cx, cy, 6.0, 0.0, FG);
+    ring(fb, cx, cy, 1.7, 0.0, BG);
+    for k in 0..5 {
+        let a = (k as f32 + 0.5) * std::f32::consts::TAU / 5.0;
+        ring(fb, cx + 5.0 * a.sin(), cy + 5.0 * a.cos(), 1.1, 0.0, BG);
+    }
+}
+
+/// 選んでいる行。
+fn select(fb: &mut Fb, y: i32, h: i32) {
+    fb.rect(0, y, fb.w as i32, h, SEL);
+    fb.rect(0, y, 2, h, HI);
+}
+
+/// くじの申込カードのようなマス目に、記号を 1 つずつ入れる。「-」は試合の区切り。返り値は右端。
+fn marks(fb: &mut Fb, t: &Text, x: f32, y: f32, w: f32, s: &str, c: u16) -> f32 {
+    let mut x = x;
+    for ch in s.chars() {
+        if ch == '-' {
+            x += 4.0;
+            continue;
+        }
+        let g = ch.to_string();
+        let size = w.min(20.0);
+        fb.rect(x as i32, y as i32, w as i32 - 1, size as i32 + 2, c);
+        t.draw(fb, x + (w - 1.0 - t.width(&g, size)) / 2.0, y, &g, size, BG);
+        x += w;
+    }
+    x
+}
+
 fn header(fb: &mut Fb, t: &Text, app: &App, title: &str) {
     let (_, sod) = jst_now();
-    fb.rect(0, 0, fb.w as i32, 16, rgb(20, 20, 30));
+    fb.rect(0, 0, fb.w as i32, 16, HEAD);
+    fb.rect(0, 15, fb.w as i32, 1, FG);
+    ball(fb, 47.5, 7.0);
     t.draw(fb, 2.0, 0.0, &format!("{:02}:{:02}", sod / 3600, sod / 60 % 60), 13.0, FG);
-    t.draw(fb, 42.0, 0.0, title, 13.0, FG);
+    t.draw(fb, 56.0, 0.0, title, 13.0, FG);
     let x = draw_status(fb, t, &app.status);
     let snd = if MUTED.load(Ordering::SeqCst) { "音×".to_string() } else { format!("音{}", VOLUME.load(Ordering::SeqCst) + 1) };
     t.draw_right(fb, x - 6.0, 1.0, &snd, 12.0, DIM);
@@ -278,6 +341,7 @@ fn footer(fb: &mut Fb, t: &Text, s: &str) {
     let scroll = w > fb.w as f32 - 4.0;
     FOOT_SCROLL.store(scroll, Ordering::Relaxed);
     let y = fb.h as f32 - size - 3.0;
+    fb.rect(0, fb.h as i32 - 17, fb.w as i32, 17, HEAD);
     if scroll {
         let ofs = START.get_or_init(Instant::now).elapsed().as_secs_f32() * 45.0 % (w + GAP);
         t.draw(fb, 2.0 - ofs, y, s, size, FOOT);
@@ -325,7 +389,7 @@ fn draw_list(fb: &mut Fb, t: &Text, app: &App, st: &Store) {
         for (i, s) in list.iter().enumerate().take(5) {
             let y = 48 + i as i32 * 17;
             if i == app.sel {
-                fb.rect(0, y, fb.w as i32, 17, SEL);
+                select(fb, y, 17);
             }
             let y = y as f32;
             t.draw(fb, 4.0, y, &s.name, 14.0, FG);
@@ -375,17 +439,19 @@ fn draw_games(fb: &mut Fb, t: &Text, app: &App, st: &Store, round: u32, top: i32
     for (k, (i, x)) in g.iter().enumerate().skip(from).take(rows).enumerate() {
         let y = top + k as i32 * 15;
         if i == app.game_sel {
-            fb.rect(0, y, fb.w as i32, 15, SEL);
+            select(fb, y, 15);
         }
         let y = y as f32;
         let off = st.is_off(round, x);
         t.draw_right(fb, 17.0, y, &(i + 1).to_string(), 12.0, DIM);
         t.draw(fb, 21.0, y, &format!("{} {}", x.date, x.time), 12.0, DIM);
         let c = if off { DIM } else { FG };
-        t.draw(fb, 92.0, y, &fit(t, &x.home, 12.0, 92.0), 12.0, c);
+        t.draw(fb, 97.0, y, &fit(t, &x.home, 12.0, 87.0), 12.0, c);
         t.draw(fb, 186.0, y, "-", 12.0, DIM);
         t.draw(fb, 193.0, y, &fit(t, &x.away, 12.0, 92.0), 12.0, c);
         if off {
+            // 赤いカードと「中止」
+            fb.rect(fb.w as i32 - 40, y as i32 + 2, 7, 10, RED);
             t.draw_right(fb, fb.w as f32 - 4.0, y, "中止", 13.0, RED);
         }
     }
@@ -470,7 +536,11 @@ fn draw_toto(fb: &mut Fb, t: &Text, app: &App, st: &Store, s: &Sale) {
     let cells = |fb: &mut Fb, y: f32, p: &[f64]| {
         let max = p.iter().cloned().fold(0.0, f64::max);
         for ((x, _), v) in heads.iter().zip(p) {
-            t.draw_right(fb, *x, y, &format!("{:.0}", v * 100.0), 13.0, if *v == max { HI } else { FG });
+            let p = format!("{:.0}", v * 100.0);
+            if *v == max {
+                fb.rect((*x - t.width(&p, 13.0)) as i32 - 3, y as i32 + 1, t.width(&p, 13.0) as i32 + 6, 13, HI);
+            }
+            t.draw_right(fb, *x, y, &p, 13.0, if *v == max { BG } else { FG });
         }
     };
     // 試合の少ないチームは、強さがまだ分からないので「?」を付ける
@@ -481,7 +551,7 @@ fn draw_toto(fb: &mut Fb, t: &Text, app: &App, st: &Store, s: &Sale) {
     for (k, i) in (from..n.min(from + rows)).enumerate() {
         let y = 48 + k as i32 * 15;
         if i == app.game_sel {
-            fb.rect(0, y, fb.w as i32, 15, SEL);
+            select(fb, y, 15);
         }
         let y = y as f32;
         t.draw_right(fb, 17.0, y, &(i + 1).to_string(), 12.0, DIM);
@@ -545,7 +615,7 @@ fn draw_picks(fb: &mut Fb, t: &Text, app: &App, st: &Store) {
     let list = picks(st, v);
     if mini || s.name.contains("GOAL") {
         // 5 組ずつ 2 列。mini toto は等級が 1 等だけなので、投票の割合から当せん金の見込みも出せる
-        let cols: &[(f32, &str)] = if mini { &[(88.0, "確率"), (154.0, "当せん金")] } else { &[(136.0, "確率")] };
+        let cols: &[(f32, &str)] = if mini { &[(98.0, "確率"), (156.0, "当せん金")] } else { &[(136.0, "確率")] };
         for c in 0..2 {
             let x0 = c as f32 * 160.0;
             for (x, h) in cols {
@@ -554,19 +624,23 @@ fn draw_picks(fb: &mut Fb, t: &Text, app: &App, st: &Store) {
         }
         for (i, (c, p, q)) in list.iter().enumerate() {
             let (x0, y) = ((i / 5) as f32 * 160.0, 32.0 + (i % 5) as f32 * 16.0);
-            t.draw(fb, x0 + 6.0, y, c, 14.0, if i == 0 { HI } else { FG });
+            marks(fb, t, x0 + 4.0, y + 1.0, 12.0, c, if i == 0 { HI } else { FG });
             t.draw_right(fb, x0 + cols[0].0, y, &format!("{:.1}%", p * 100.0), 13.0, FG);
             if mini {
                 let pay = q.map_or("—".into(), |q| format!("{}円", commas((50.0 / q) as u64)));
-                t.draw_right(fb, x0 + 154.0, y, &pay, 13.0, FG);
+                t.draw_right(fb, x0 + 156.0, y, &pay, 13.0, FG);
             }
         }
     } else {
         // 13 試合の組は長いので、いちばん確率の高い組だけを大きく出す
         if let Some((c, p, _)) = list.first() {
             t.draw(fb, 6.0, 24.0, "いちばん確率の高い組", 12.0, DIM);
-            t.draw(fb, 6.0, 40.0, c, 22.0, HI);
-            t.draw(fb, 6.0, 74.0, &format!("すべて当たる確率 {}分の1", commas((1.0 / p).round() as u64)), 13.0, FG);
+            for i in 0..c.chars().count() {
+                let n = (i + 1).to_string();
+                t.draw(fb, 6.0 + i as f32 * 23.0 + (22.0 - t.width(&n, 11.0)) / 2.0, 38.0, &n, 11.0, DIM);
+            }
+            marks(fb, t, 6.0, 51.0, 23.0, c, HI);
+            t.draw(fb, 6.0, 82.0, &format!("すべて当たる確率 {}分の1", commas((1.0 / p).round() as u64)), 13.0, FG);
         }
     }
     let note: [&str; 2] = if mini {
@@ -717,7 +791,7 @@ fn draw_settings(fb: &mut Fb, t: &Text, app: &App) {
     for (i, (name, val)) in rows.iter().enumerate() {
         let y = 17 + i as i32 * 15;
         if i == app.settings_sel {
-            fb.rect(0, y, fb.w as i32, 15, SEL);
+            select(fb, y, 15);
         }
         t.draw(fb, 4.0, y as f32, name, 13.0, FG);
         t.draw_right(fb, fb.w as f32 - 4.0, y as f32, val, 13.0, HI);
@@ -761,7 +835,7 @@ fn draw_notify(fb: &mut Fb, t: &Text, app: &App) {
     for (i, (name, _)) in NOTIFY_ROWS.iter().enumerate() {
         let y = 18 + i as i32 * 15;
         if i == app.notify_sel {
-            fb.rect(0, y, fb.w as i32, 15, SEL);
+            select(fb, y, 15);
         }
         let v = match i {
             0..=3 => notify::masked(notify_field(&mut cfg, i)),
@@ -800,7 +874,7 @@ fn draw_notify(fb: &mut Fb, t: &Text, app: &App) {
 }
 
 fn draw(fb: &mut Fb, t: &Text, app: &App, st: &Store) {
-    fb.clear(BG);
+    pitch(fb);
     match app.screen {
         Screen::List => draw_list(fb, t, app, st),
         Screen::Detail => draw_detail(fb, t, app, st),
@@ -1417,6 +1491,16 @@ mod tests {
         shot(&app, &st, "07_toto_4");
         press(&mut app, &mut st, &[KEY_ENTER]);
         shot(&app, &st, "07_toto_5");
+        // 13 試合の toto は売られていない回があるので、mini toto の試合を並べて作る
+        let mut s13 = st.toto[0].clone();
+        s13.name = "toto".into();
+        st.votes.insert("toto".into(), st.votes[&st.toto[0].name].iter().cycle().take(13).cloned().collect());
+        st.toto.push(s13);
+        app.sel = st.toto.len() - 1;
+        shot(&app, &st, "07_toto_6");
+        press(&mut app, &mut st, &[KEY_ESC]);
+        shot(&app, &st, "07_toto_7");
+        press(&mut app, &mut st, &[KEY_ENTER]);
         press(&mut app, &mut st, &[KEY_H]);
         for p in 0..HELP.len() {
             app.page = p;
