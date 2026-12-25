@@ -375,6 +375,11 @@ fn waiting(fb: &mut Fb, t: &Text, st: &Store) {
     t.draw(fb, 6.0, 60.0, &fit(t, s, 13.0, fb.w as f32 - 12.0), 13.0, c);
 }
 
+fn stopped_text(day: &str) -> String {
+    let last = if day.is_empty() { String::new() } else { format!("({day}から)") };
+    format!("強さの更新が停止中{last}。予想は使えます")
+}
+
 fn draw_list(fb: &mut Fb, t: &Text, app: &App, st: &Store) {
     header(fb, t, app, if app.toto { "toto系" } else { "BIG系" });
     let list = sales(app, st);
@@ -422,6 +427,7 @@ fn draw_list(fb: &mut Fb, t: &Text, app: &App, st: &Store) {
         let (note, c) = match &st.error {
             Some(e) => (e.clone(), ORANGE),
             None if st.loading => ("読み込み中…".into(), DIM),
+            None if app.toto && st.stopped().is_some() => (stopped_text(&st.stopped().unwrap_or_default()), ORANGE),
             None => (format!("{}時点(公式)。締切はネット決済の時刻", s.as_of), DIM),
         };
         t.draw(fb, 4.0, 136.0, &fit(t, &note, 12.0, right - 4.0), 12.0, c);
@@ -526,7 +532,10 @@ fn draw_toto(fb: &mut Fb, t: &Text, app: &App, st: &Store, s: &Sale) {
         footer(fb, t, hint);
         return;
     };
-    t.draw(fb, 4.0, 33.0, VIEWS[app.view], 12.0, HI);
+    let x = t.draw(fb, 4.0, 33.0, VIEWS[app.view], 12.0, HI);
+    if app.view == 0 && st.stopped().is_some() {
+        t.draw(fb, x + 3.0, 33.0, "更新停止中", 12.0, ORANGE);
+    }
     let goal = s.name.contains("GOAL");
     let heads: &[(f32, &str)] = if goal { &[(178.0, "0点"), (224.0, "1点"), (270.0, "2点"), (right, "3点〜")] } else { &[(150.0, "1 勝ち"), (188.0, "0 他"), (230.0, "2 負け")] };
     for (x, h) in heads {
@@ -1410,6 +1419,7 @@ mod tests {
     #[test]
     fn help_lines_fit_the_screen() {
         let Some(t) = font() else { return };
+        assert!(t.width(&stopped_text("12/31"), 12.0) <= 312.0);
         for l in HELP.iter().chain(&ABOUT).flat_map(|p| p.iter()) {
             assert!(t.width(l, 13.0) <= 312.0, "{l} {}", t.width(l, 13.0));
         }
@@ -1522,6 +1532,14 @@ mod tests {
         shot(&app, &st, "09_about1");
         app.page = 2;
         shot(&app, &st, "09_about2");
+        let mut old = Store { strength: predict::Strength::default(), received: true, ..sample() };
+        let mut a = App::new();
+        press(&mut a, &mut old, &[KEY_TAB]);
+        shot(&a, &old, "13_stopped");
+        press(&mut a, &mut old, &[KEY_ENTER]);
+        shot(&a, &old, "13_stopped_mini");
+        a.sel = 1;
+        shot(&a, &old, "13_stopped_goal");
         press(&mut app, &mut st, &[KEY_P]);
         app.settings_sel = 1;
         shot(&app, &st, "10_settings");

@@ -18,6 +18,8 @@ const FADE: f64 = 0.003;
 const GOALS: usize = 11;
 /// これより試合の少ないチームは、強さがまだ分からないとみなす。
 pub const FEW: u32 = 10;
+/// 確かめた日がこの日数より古ければ、配信が止まっているとみなす。
+const STOPPED: i64 = 7;
 /// 読める形式の番号。
 const FORMAT: u32 = 1;
 
@@ -70,6 +72,9 @@ pub struct Strength {
     same: BTreeMap<String, String>,
     /// 反映済みの試合(日付, ホーム, アウェイ)。同じ試合が別のくじにも出るので、二重に数えないために持つ。
     recent: Vec<(String, String, String)>,
+    /// 配信の側で確かめた日(YYYYMMDD)。
+    #[serde(default)]
+    checked: String,
 }
 
 impl Strength {
@@ -89,13 +94,27 @@ impl Strength {
         serde_json::from_str(json).ok().filter(Strength::sound)
     }
 
-    /// 配信された値に替える。端末の値のほうが先の回まで進んでいれば、替えない。
+    /// 配信された値に替える。端末の値のほうが先の回まで進んでいれば、確かめた日だけを写す。変わったら true。
     pub fn adopt(&mut self, got: Strength) -> bool {
-        let newer = got.next >= self.next && got != *self;
-        if newer {
-            *self = got;
+        if got == *self {
+            return false;
         }
-        newer
+        if got.next >= self.next {
+            *self = got;
+        } else {
+            // 新しい結果を端末が先に読んだだけなので、配信は止まっていない
+            self.checked = got.checked;
+        }
+        true
+    }
+
+    /// 配信が止まっていれば、最後に確かめた日(月/日。分からなければ空)。`now` は 1970 年からの秒。
+    pub fn stopped(&self, now: i64) -> Option<String> {
+        if self.checked.len() != 8 {
+            return Some(String::new());
+        }
+        let old = now - crate::jst_secs(&self.checked) >= STOPPED * 86400;
+        old.then(|| format!("{}/{}", self.checked[4..6].trim_start_matches('0'), self.checked[6..].trim_start_matches('0')))
     }
 
     fn sound(&self) -> bool {
@@ -105,7 +124,7 @@ impl Strength {
             && (1000..latest).contains(&self.next)
             && self.all.sound(100)
             && self.leagues.iter().all(|l| l.sound(10))
-            && self.recent.iter().all(|r| r.0.len() == 8 && r.0.bytes().all(|c| c.is_ascii_digit()))
+            && self.recent.iter().map(|r| &r.0).chain(Some(&self.checked).filter(|c| !c.is_empty())).all(|d| d.len() == 8 && d.bytes().all(|c| c.is_ascii_digit()))
     }
 
     /// 両チームがそろっているリーグの番号と、そこでの名前。
@@ -342,11 +361,22 @@ mod tests {
     fn a_delivery_never_goes_back_to_an_older_round() {
         let mut mine = empty();
         mine.next = 10;
-        let with = |next, m| Strength { next, all: Pool { m, ..Default::default() }, ..Default::default() };
-        assert!(!mine.adopt(with(9, 0.5)) && mine.next == 10);
-        assert!(mine.adopt(with(10, 0.5)), "同じ回でも、計算し直した値に替える");
-        assert!(!mine.adopt(with(10, 0.5)), "同じ値なら、何もしない");
-        assert!(mine.adopt(with(12, 0.1)) && mine.next == 12);
+        let with = |next, m, day: &str| Strength { next, all: Pool { m, ..Default::default() }, checked: day.into(), ..Default::default() };
+        assert!(mine.adopt(with(9, 0.5, "20300101")));
+        assert_eq!((mine.next, mine.all.m, mine.checked.as_str()), (10, 1.2f64.ln(), "20300101"), "確かめた日だけを写す");
+        assert!(mine.adopt(with(10, 0.5, "20300102")), "同じ回でも、計算し直した値に替える");
+        assert!(!mine.adopt(with(10, 0.5, "20300102")), "同じ値なら、何もしない");
+        assert!(mine.adopt(with(12, 0.1, "20300103")) && mine.next == 12);
+    }
+
+    #[test]
+    fn a_delivery_checked_long_ago_counts_as_stopped() {
+        let mut s = empty();
+        assert_eq!(s.stopped(0), Some(String::new()), "確かめた日が分からない");
+        s.checked = "20300105".into();
+        assert_eq!(s.stopped(crate::jst_secs("20300112") - 1), None);
+        assert_eq!(s.stopped(crate::jst_secs("20300112")), Some("1/5".into()));
+        assert_eq!(s.stopped(crate::jst_secs("20291231")), None, "端末の時計が遅れている");
     }
 
     #[test]
@@ -354,9 +384,10 @@ mod tests {
         let good = Strength::bundled();
         let text = |s: &Strength| serde_json::to_string(s).unwrap();
         assert_eq!(Strength::parse(&text(&good)), Some(good.clone()));
-        let changes: [fn(&mut Strength); 6] = [
+        let changes: [fn(&mut Strength); 7] = [
             |s| s.format = 2,
             |s| s.next = 0,
+            |s| s.checked = "きのう".into(),
             |s| s.next += 5000,
             |s| s.all.teams.clear(),
             |s| s.leagues[0].m = 50.0,

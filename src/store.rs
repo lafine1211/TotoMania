@@ -12,8 +12,9 @@ use std::time::{Duration, Instant};
 
 /// 売上の見込みに使う、直前の回の数。
 pub const HISTORY: usize = 10;
-/// 配信されたチームの強さを確かめる間隔。
+/// 配信されたチームの強さを確かめる間隔と、読めなかったときに試し直すまでの間。
 const RECEIVE: Duration = Duration::from_secs(6 * 3600);
+const RECEIVE_AGAIN: Duration = Duration::from_secs(3600);
 /// 直前の回を探すときに、さかのぼる回の上限。
 const LOOK_BACK: u32 = 24;
 
@@ -28,6 +29,8 @@ pub struct Store {
     /// toto 系の投票状況(くじの名前 → 試合)。
     pub votes: HashMap<String, Vec<Vote>>,
     pub strength: Strength,
+    /// 起動してから、配信を確かめたか。
+    pub received: bool,
     /// 画面から頼まれた、結果を読む回。
     pub want: Option<u32>,
     pub loading: bool,
@@ -60,6 +63,11 @@ impl Outlook {
 impl Store {
     pub fn round(&self) -> Option<u32> {
         page::common_round(&self.big)
+    }
+
+    /// チームの強さの配信が止まっていれば、最後に確かめた日。起動した直後は、配信を読むまで判断しない。
+    pub fn stopped(&self) -> Option<String> {
+        self.strength.stopped(crate::now_secs()).filter(|_| self.received)
     }
 
     pub fn is_off(&self, round: u32, g: &Game) -> bool {
@@ -277,7 +285,7 @@ pub fn loader(store: Arc<Mutex<Store>>, again: Arc<AtomicBool>) {
     let mut fails = 0;
     let mut tried: HashMap<u32, Instant> = HashMap::new();
     let mut strength_at: Option<Instant> = None;
-    let mut received_at: Option<Instant> = None;
+    let mut receive_at = Instant::now();
     loop {
         // R を続けて押しても、30 秒に 1 回までにする
         let manual = again.swap(false, Ordering::SeqCst) && last_manual.is_none_or(|t| t.elapsed() >= Duration::from_secs(30));
@@ -328,10 +336,10 @@ pub fn loader(store: Arc<Mutex<Store>>, again: Arc<AtomicBool>) {
             let _ = load_result(&store, r);
             continue;
         }
-        // 配信は 1 日 1 回。読めなくても、端末の値で予想できるので、次の時間まで待つ
-        if fails == 0 && received_at.is_none_or(|t| t.elapsed() >= RECEIVE) {
-            let _ = receive_strength(&store);
-            received_at = Some(Instant::now());
+        // 配信は 1 日 1 回。読めなくても、端末の値で予想できる
+        if fails == 0 && Instant::now() >= receive_at {
+            receive_at = Instant::now() + if receive_strength(&store).is_ok() { RECEIVE } else { RECEIVE_AGAIN };
+            lock(&store).received = true;
         }
         // 読む回がなくなったら、1 時間は確かめない
         if fails == 0 && strength_at.is_none_or(|t| t.elapsed() >= Duration::from_secs(3600)) {
