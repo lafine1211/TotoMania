@@ -1,0 +1,9 @@
+[Unit]
+Description=TotoMania: check the lotteries before the deadline
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/totomania --check
+TimeoutStartSec=300
+Nice=10
+NoNewPrivileges=true

@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=TotoMania
+Comment=Carryover and expected return of Japanese football lotteries. No purchase function.
+TryExec=/usr/bin/totomania
+Exec=/usr/bin/totomania
+Icon=share/images/totomania.png
+Terminal=false
+Categories=Utility;
+StartupNotify=false

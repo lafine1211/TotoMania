@@ -1,0 +1,10 @@
+#!/bin/sh
+# ログイン中の利用者の systemd に、新しいタイマーの定義を読ませる(入れるかどうかは変えない)
+set -e
+if [ "$1" = configure ]; then
+    for r in /run/user/*; do
+        u=$(id -nu "${r##*/}" 2>/dev/null) || continue
+        runuser -u "$u" -- env XDG_RUNTIME_DIR="$r" systemctl --user daemon-reload >/dev/null 2>&1 || true
+    done
+fi
+exit 0

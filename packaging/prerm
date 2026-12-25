@@ -1,0 +1,10 @@
+#!/bin/sh
+# アンインストールのとき、閉じている間の確認を止める
+set -e
+if [ "$1" = remove ]; then
+    for r in /run/user/*; do
+        u=$(id -nu "${r##*/}" 2>/dev/null) || continue
+        runuser -u "$u" -- env XDG_RUNTIME_DIR="$r" systemctl --user disable --now totomania-check.timer >/dev/null 2>&1 || true
+    done
+fi
+exit 0
