@@ -443,7 +443,7 @@ const VIEWS: [&str; 3] = ["予想(%)", "投票の割合(%)", "日時"];
 /// くじの試合ごとの予想。勝敗のくじは [1, 0, 2]、得点くじはホームとアウェイの [0, 1, 2, 3 以上] を続けた 8 つ。
 fn forecast(st: &Store, v: &page::Vote) -> Vec<f64> {
     if v.share.len() == 3 {
-        return st.strength.outcome(&v.home, &v.away).to_vec();
+        return predict::blend(st.strength.outcome(&v.home, &v.away), &v.share).to_vec();
     }
     let g = st.strength.goals(&v.home, &v.away);
     let home = g.iter().map(|r| r.iter().sum());
@@ -504,10 +504,10 @@ fn draw_toto(fb: &mut Fb, t: &Text, app: &App, st: &Store, s: &Sale) {
 /// 画面に出す組の数。過去の回での確かめも、この数で行った。
 const PICKS: usize = 10;
 
-/// 確率の高い組: (記号, 確率, 投票の割合の見込み)。
-fn picks(st: &Store, v: &[page::Vote]) -> Vec<(String, f64, f64)> {
+/// 確率の高い組: (記号, 確率, 買われる割合の見込み)。割合は、当せん金の見込みを出す mini toto だけ。
+fn picks(st: &Store, v: &[page::Vote]) -> Vec<(String, f64, Option<f64>)> {
     let goal = v.iter().all(|g| g.share.len() == 8);
-    // 試合ごとの (記号, 予想の確率)。投票の割合は、記号から引く
+    // 試合ごとの (記号, 予想の確率)
     let sets: Vec<Vec<(String, f64)>> = v
         .iter()
         .map(|g| {
@@ -515,19 +515,17 @@ fn picks(st: &Store, v: &[page::Vote]) -> Vec<(String, f64, f64)> {
                 let q = st.strength.goals(&g.home, &g.away);
                 (0..16).map(|k| (format!("{}{}", k / 4, k % 4), q[k / 4][k % 4])).collect()
             } else {
-                predict::SYMBOLS.iter().map(|x| x.to_string()).zip(st.strength.outcome(&g.home, &g.away)).collect()
+                predict::SYMBOLS.iter().map(|x| x.to_string()).zip(forecast(st, g)).collect()
             }
         })
         .collect();
-    let share = |g: &page::Vote, x: &str| {
-        if goal {
-            let d: Vec<usize> = x.chars().filter_map(|c| c.to_digit(10)).map(|c| c as usize).collect();
-            g.share[d[0]] * g.share[4 + d[1]]
-        } else {
-            predict::SYMBOLS.iter().position(|s| *s == x).map_or(0.0, |i| g.share[i])
-        }
+    let mini = v.len() == 5 && !goal && v.iter().all(|g| g.share.iter().sum::<f64>() > 0.5);
+    let shares: Vec<Vec<f64>> = v.iter().map(|g| g.share.clone()).collect();
+    let bought = |c: &[String]| {
+        let c: Option<Vec<usize>> = c.iter().map(|x| predict::SYMBOLS.iter().position(|s| s == x)).collect();
+        c.filter(|_| mini).map(|c| predict::popularity(&shares, &c))
     };
-    predict::best(&sets, PICKS).into_iter().map(|(c, p)| (c.join(if goal { "-" } else { "" }), p, v.iter().zip(&c).map(|(g, x)| share(g, x)).product())).collect()
+    predict::best(&sets, PICKS).into_iter().map(|(c, p)| (c.join(if goal { "-" } else { "" }), p, bought(&c))).collect()
 }
 
 fn draw_picks(fb: &mut Fb, t: &Text, app: &App, st: &Store) {
@@ -559,7 +557,7 @@ fn draw_picks(fb: &mut Fb, t: &Text, app: &App, st: &Store) {
             t.draw(fb, x0 + 6.0, y, c, 14.0, if i == 0 { HI } else { FG });
             t.draw_right(fb, x0 + cols[0].0, y, &format!("{:.1}%", p * 100.0), 13.0, FG);
             if mini {
-let pay = if *q > 0.0 { format!("{}円", commas((50.0 / q) as u64)) } else { "—".into() };
+                let pay = q.map_or("—".into(), |q| format!("{}円", commas((50.0 / q) as u64)));
                 t.draw_right(fb, x0 + 154.0, y, &pay, 13.0, FG);
             }
         }
@@ -572,7 +570,7 @@ let pay = if *q > 0.0 { format!("{}円", commas((50.0 / q) as u64)) } else { "�
         }
     }
     let note: [&str; 2] = if mini {
-        ["2020〜26年: 10組で的中16%、回収率60%(100%未満)", "当せん金は、いまの投票の割合からの見込みです"]
+        ["2020〜26年: 10組で的中19%、回収率49%(100%未満)", "当せん金は、いまの投票の割合からの見込みです"]
     } else if s.name.contains("GOAL") {
         ["2020〜26年: 1等は468回で12口。回収率80%", "(48〜123%と幅が広く、当てにできません)"]
     } else {
@@ -642,8 +640,9 @@ const HELP: [&[&str]; 5] = [
         "6倍と今の売上の、大きいほうで計算します。",
     ],
     &[
-        "toto系の予想は、過去の得点から計算したチームの",
-        "強さで出します。けがや天気は見ていません。",
+        "totoとmini totoの予想は、過去の得点から出した",
+        "チームの強さと、いまの投票の割合を合わせます。",
+        "totoGOALは強さだけです。けがや天気は見ません。",
         "「?」は、過去の試合が10より少ないチームです。",
         "1はホームの90分勝ち、2は90分負け、0はその他。",
         "強さは、新しい結果を読んで自動で変わります。",
@@ -680,10 +679,10 @@ const ABOUT: [&[&str]; 3] = [
     ],
     &[
         "予想は2019年までの試合で決め、2020年からの",
-        "5,302試合で確かめました。",
-        "いちばん確率の高い結果の的中 47.3%",
-        "(いつもホーム勝ちと答えると 41.1%)",
-        "mini toto 10組ずつ: 的中16.3%、回収率60.0%",
+        "5,049試合で確かめました(締切時の投票の割合)。",
+        "いちばん確率の高い結果の的中 48.2%",
+        "mini toto 10組ずつ: 的中18.5%、回収率48.9%",
+        "人気の組に寄るので、当たっても配当は低めです。",
         "100%を超える買い方は、見つかっていません。",
     ],
 ];
@@ -1291,17 +1290,18 @@ mod tests {
     }
 
     #[test]
-    fn picks_are_sorted_and_carry_the_vote_share() {
+    fn picks_are_sorted_and_carry_the_expected_popularity() {
         let st = sample();
         let p = picks(&st, &st.votes["mini toto-A組"]);
         assert_eq!(p.len(), PICKS);
         assert!(p.windows(2).all(|w| w[0].1 >= w[1].1));
         for (c, prob, share) in &p {
-            let want: f64 = c.chars().map(|x| match x { '1' => 0.5, '0' => 0.3, _ => 0.2 }).product();
-            assert!((share - want).abs() < 1e-12 && *prob > 0.0, "{c}");
+            let ix: Vec<usize> = c.chars().map(|x| match x { '1' => 0, '0' => 1, _ => 2 }).collect();
+            let want = predict::popularity(&vec![vec![0.5, 0.3, 0.2]; 5], &ix);
+            assert!((share.unwrap() - want).abs() < 1e-12 && *prob > 0.0, "{c}");
         }
         let g = picks(&st, &st.votes["totoGOAL3"]);
-        assert!(g[0].0.len() == 8 && g[0].2 > 0.0, "{}", g[0].0);
+        assert!(g[0].0.len() == 8 && g[0].2.is_none(), "{}", g[0].0);
         let f = forecast(&st, &st.votes["totoGOAL3"][0]);
         assert!((f.iter().sum::<f64>() - 2.0).abs() < 1e-9);
     }
@@ -1426,6 +1426,8 @@ mod tests {
         shot(&app, &st, "09_about0");
         app.page = 1;
         shot(&app, &st, "09_about1");
+        app.page = 2;
+        shot(&app, &st, "09_about2");
         press(&mut app, &mut st, &[KEY_P]);
         app.settings_sel = 1;
         shot(&app, &st, "10_settings");

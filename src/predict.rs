@@ -1,4 +1,5 @@
 //! toto 系の予想。過去の得点から計算したチームの強さで、試合の結果と得点の確率を出す。
+//! 勝敗のくじでは、いまの投票の割合も合わせる。
 //!
 //! 強さは攻めと守りの 2 つで、得点はポアソン分布とみなす。アプリに入れた値から始め、
 //! その後の回の結果を端末が読んで、1 試合ずつ反映する。
@@ -122,6 +123,36 @@ impl Strength {
     }
 }
 
+/// 強さからの確率と投票の割合を合わせるときの、それぞれの重みと、記号ごとの定数。
+const BY_STRENGTH: f64 = 0.42222;
+const BY_VOTES: f64 = 0.41319;
+const BY_SYMBOL: [f64; 3] = [0.06789, -0.01112, 0.0];
+/// 投票の割合の下限。だれも投票していない記号の確率が 0 になるのを防ぐ。
+const LEAST: f64 = 0.001;
+
+/// 勝敗のくじの予想。強さからの確率 `q` と、投票の割合 `share` を合わせる。まだ投票がなければ `q` のまま。
+pub fn blend(q: [f64; 3], share: &[f64]) -> [f64; 3] {
+    if share.len() != 3 || share.iter().sum::<f64>() < 0.5 {
+        return q;
+    }
+    let w: [f64; 3] = std::array::from_fn(|i| (BY_STRENGTH * q[i].ln() + BY_VOTES * share[i].max(LEAST).ln() + BY_SYMBOL[i]).exp());
+    let s: f64 = w.iter().sum();
+    w.map(|x| x / s)
+}
+
+/// mini toto の組が、全部の口数のうちどれだけ買われるかの見込み。`c` は試合ごとの記号の番号。
+///
+/// 試合ごとの割合を掛けるだけでは、本命ばかりの組も、だれも選ばなさそうな組も少なく見積もる。
+/// 本命を固めて買う人と、広く散らして買う人が混ざっているとみて、2 つの積を足す。
+pub fn popularity(share: &[Vec<f64>], c: &[usize]) -> f64 {
+    const PEOPLE: [(f64, f64); 2] = [(0.6062, 1.4938), (0.3938, 0.45)];
+    let one = |s: &[f64], c: usize, power: f64| {
+        let w: Vec<f64> = s.iter().enumerate().map(|(i, v)| v.max(LEAST).powf(power) * if i == 1 { 0.0063f64.exp() } else { 1.0 }).collect();
+        w[c] / w.iter().sum::<f64>()
+    };
+    PEOPLE.iter().map(|(n, power)| n * share.iter().zip(c).map(|(s, c)| one(s, *c, *power)).product::<f64>()).sum()
+}
+
 /// 確率の高い順の `n` 組。`sets` は、試合ごとの (記号, 確率)。
 pub fn best(sets: &[Vec<(String, f64)>], n: usize) -> Vec<(Vec<String>, f64)> {
     let mut top: Vec<(Vec<String>, f64)> = vec![(vec![], 1.0)];
@@ -176,6 +207,27 @@ mod tests {
             near(*v, w);
         }
         near(s.goals("甲", "乙").iter().flatten().sum(), 1.0);
+    }
+
+    /// 独立に作った計算との照合と、投票がないときの扱い。
+    #[test]
+    fn blends_strength_and_votes() {
+        let q = [0.5, 0.3, 0.2];
+        for (v, w) in blend(q, &[0.7, 0.2, 0.1]).iter().zip([0.5787630790531575, 0.2568708111405132, 0.16436610980632924]) {
+            assert!((v - w).abs() < 1e-9, "{v} {w}");
+        }
+        assert_eq!(blend(q, &[0.0; 3]), q);
+        assert_eq!(blend(q, &[]), q);
+        let one = blend(q, &[1.0, 0.0, 0.0]);
+        assert!(one.iter().all(|p| *p > 0.0) && (one.iter().sum::<f64>() - 1.0).abs() < 1e-12);
+    }
+
+    /// 独立に作った計算との照合。
+    #[test]
+    fn popularity_matches_reference_values() {
+        let v = [[0.7, 0.2, 0.1], [0.2, 0.3, 0.5], [0.4, 0.3, 0.3], [0.6, 0.25, 0.15], [0.1, 0.2, 0.7]].map(|x| x.to_vec());
+        assert!((popularity(&v, &[0, 2, 0, 0, 2]) - 0.08118544643690317).abs() < 1e-9);
+        assert!((popularity(&v, &[2, 1, 1, 2, 0]) - 0.00044307244803812665).abs() < 1e-9);
     }
 
     #[test]
