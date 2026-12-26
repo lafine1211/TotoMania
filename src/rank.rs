@@ -52,7 +52,7 @@ impl Rank {
         let day = if self.kind == "WINNER" { "日" } else { "回" };
         [
             format!("1{day}平均{:.0}円、払戻は{:.0}{day}に1{day}、実績{:.0}%", self.cost, 100.0 / self.paid, self.back),
-            if self.good() { "低いほうでも50%より上。100%超えは未確認です。" } else { "50%より上とは言えません。おすすめしません。" }.into(),
+            if self.good() { "低いほうでも50%より上。当たりや利益は保証しません。" } else { "50%より上とは言えません。おすすめしません。" }.into(),
         ]
     }
 }
