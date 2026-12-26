@@ -1,6 +1,6 @@
 [package]
 name = "totomania"
-version = "0.7.0"
+version = "0.7.1"
 edition = "2021"
 description = "Forecasts and good-value picks for Japanese football lotteries, for CardputerZero"
 license = "MIT"

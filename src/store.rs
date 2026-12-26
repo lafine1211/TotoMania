@@ -147,7 +147,7 @@ fn refresh_winner(store: &Mutex<Store>) -> Result<(), String> {
     }
 }
 
-/// 現実的な組数で当たりを狙えるくじか。13 試合の toto は約 159 万通りあるので扱わない。
+/// このアプリで扱うくじか。
 fn affordable(name: &str) -> bool {
     name.contains("mini toto") || name.contains("GOAL")
 }
@@ -170,8 +170,8 @@ fn update_strength(store: &Mutex<Store>) -> Result<bool, String> {
     };
     let Some(now) = now.filter(|n| next < *n) else { return Ok(false) };
     let toto = page::parse_played(&net::fetch(&net::toto_result_url(next))?, next);
-    let big = page::parse_played(&net::fetch(&net::big_result_url(next))?, next);
-    let mut games = match (toto, big) {
+    let other = page::parse_played(&net::fetch(&net::other_result_url(next))?, next);
+    let mut games = match (toto, other) {
         (Some(a), Some(b)) => [a, b].concat(),
         // 発表の途中。何回も前の回なのに読めないときは、とばして進む
         _ if now - next < 4 => return Ok(false),

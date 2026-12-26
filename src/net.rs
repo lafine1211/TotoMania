@@ -23,7 +23,7 @@ pub fn vote_url(round: u32, code: &str) -> String {
 pub fn toto_result_url(round: u32) -> String {
     format!("{BASE}pi04/spin011/PGSPIN01101LnkHoldCntLotResultLsttoto.form?holdCntId={round:04}")
 }
-pub fn big_result_url(round: u32) -> String {
+pub fn other_result_url(round: u32) -> String {
     format!("{BASE}pi05/spin014/PGSPIN01401LnkHoldCntLotResultLstBIG.form?holdCntId={round:04}")
 }
 

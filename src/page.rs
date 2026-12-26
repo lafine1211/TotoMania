@@ -144,7 +144,7 @@ fn full_date(md: &str, near: &str) -> Option<String> {
     (y - 1..=y + 1).map(|y| format!("{y:04}{m:02}{d:02}")).min_by_key(|x| (crate::jst_secs(x) - crate::jst_secs(near)).abs())
 }
 
-/// 結果のページ(toto 系と BIG 系)から、終わった試合の得点を読む。くじの欄があるのに結果がまだなら None。
+/// 結果のページから、終わった試合の得点を読む。くじの欄があるのに結果がまだなら None。
 pub fn parse_played(html: &str, round: u32) -> Option<Vec<Played>> {
     let l = lines(html);
     let score = re!(r"^(\d+)-(\d+)$");
@@ -183,7 +183,7 @@ pub fn parse_played(html: &str, round: u32) -> Option<Vec<Played>> {
                 day = full_date(&b[i], end);
             }
             if let Some(c) = score.captures(&b[i]) {
-                // BIG 系には開催日がないので、発表日とみなす
+                // 開催日のないページでは、発表日とみなす
                 out.push(Played { date: day.clone().unwrap_or(announce.clone()), home: team(&b[i - 1]), away: team(&b[i + 1]), score: (c[1].parse().ok()?, c[2].parse().ok()?) });
             }
         }

@@ -51,9 +51,9 @@ Maintainer: lafine1211 <lafine1211@users.noreply.github.com>
 Installed-Size: \${INSTALLED_KB}
 Depends: libc6 (>= 2.34), curl, fonts-noto-cjk
 Homepage: https://github.com/lafine1211/TotoMania
-Description: Carryover and expected return of Japanese football lotteries
- Shows the carryover, sales and deadline of the lotteries on sale, and the
- expected return for each number of cancelled matches. Each device reads the
+Description: Forecasts and good-value picks for Japanese football lotteries
+ Shows forecasts, good-value picks for mini toto, totoGOAL and WINNER, and
+ how each way of buying has performed in the past. Each device reads the
  official pages itself. No purchase function.
 CTRL
 
