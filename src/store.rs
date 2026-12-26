@@ -31,6 +31,8 @@ pub struct Store {
     /// 読んだオッズ: (公式の「何時何分時点」, 試合)。まだ読んでいなければ None。
     pub winner: Option<(String, Vec<winner::Match>)>,
     pub winner_error: Option<String>,
+    /// オッズを読んでいる途中か。
+    pub winner_loading: bool,
 }
 
 impl Store {
@@ -133,8 +135,10 @@ fn refresh(store: &Mutex<Store>) -> Result<(), String> {
 }
 
 fn refresh_winner(store: &Mutex<Store>) -> Result<(), String> {
+    lock(store).winner_loading = true;
     let got = net::fetch(&net::winner_odds_url()).and_then(|h| winner::parse(&h));
     let mut st = lock(store);
+    st.winner_loading = false;
     match got {
         Ok(w) => {
             (st.winner, st.winner_error) = (Some(w), None);
@@ -218,6 +222,8 @@ pub fn loader(store: Arc<Mutex<Store>>, again: Arc<AtomicBool>) {
     let mut receive_at = Instant::now();
     // WINNER を最後に読んだ時刻と、読めたか
     let mut winner_at: Option<(Instant, bool)> = None;
+    // 販売の情報を 1 度でも読みに行ったか。WINNER は時間がかかるので、その画面を開いていなければ後に回す
+    let mut tried = false;
     loop {
         // R を続けて押しても、30 秒に 1 回までにする
         let manual = again.swap(false, Ordering::SeqCst) && last_manual.is_none_or(|t| t.elapsed() >= Duration::from_secs(30));
@@ -231,7 +237,7 @@ pub fn loader(store: Arc<Mutex<Store>>, again: Arc<AtomicBool>) {
             st.winner_open || (crate::remind() >= crate::REMIND_ALL && winner_near(&st, crate::now_secs()))
         };
         let wait = |ok: bool| Duration::from_secs(if !open { 1800 } else if ok { 300 } else { 60 });
-        if (open || crate::remind() >= crate::REMIND_ALL) && winner_at.is_none_or(|(t, ok)| t.elapsed() >= wait(ok)) {
+        if (open || (tried && crate::remind() >= crate::REMIND_ALL)) && winner_at.is_none_or(|(t, ok)| t.elapsed() >= wait(ok)) {
             let ok = refresh_winner(&store).is_ok();
             winner_at = Some((Instant::now(), ok));
         }
@@ -242,6 +248,7 @@ pub fn loader(store: Arc<Mutex<Store>>, again: Arc<AtomicBool>) {
                 net::FAILS.store(0, Ordering::SeqCst);
             }
             let r = refresh(&store);
+            tried = true;
             let mut st = lock(&store);
             st.loading = false;
             match r {

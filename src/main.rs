@@ -4,13 +4,16 @@
 //! 公式のデータは再配布しない。購入の機能はない。
 
 mod background;
+mod bgm;
 mod cheap;
 mod net;
 mod notify;
 mod page;
 mod predict;
 mod rank;
+mod spin;
 mod store;
+mod title;
 mod ui;
 mod wifi;
 mod winner;
@@ -367,11 +370,12 @@ fn fit(t: &Text, s: &str, size: f32, w: f32) -> String {
     c.into_iter().collect::<String>() + "…"
 }
 
-/// まだ見せる内容がないときの文。
+/// まだ見せる内容がないとき。読んでいる間は、ボールが回る。
 fn waiting(fb: &mut Fb, t: &Text, st: &Store) {
-    let s = st.error.as_deref().unwrap_or("公式サイトから読み込んでいます…");
-    let c = if st.error.is_some() { ORANGE } else { DIM };
-    t.draw(fb, 6.0, 60.0, &fit(t, s, 13.0, fb.w as f32 - 12.0), 13.0, c);
+    match &st.error {
+        Some(e) => _ = t.draw(fb, 6.0, 60.0, &fit(t, e, 13.0, fb.w as f32 - 12.0), 13.0, ORANGE),
+        None => spin::waiting(fb, t, "公式サイトから読み込んでいます", spin::secs()),
+    }
 }
 
 fn stopped_text(day: &str) -> String {
@@ -401,11 +405,12 @@ fn draw_list(fb: &mut Fb, t: &Text, app: &App, st: &Store) {
         }
         let (note, c) = match &st.error {
             Some(e) => (e.clone(), ORANGE),
-            None if st.loading => ("読み込み中…".into(), DIM),
+            None if st.loading => ("読み込んでいます".into(), DIM),
             None if st.stopped().is_some() => (stopped_text(&st.stopped().unwrap_or_default()), ORANGE),
             None => (format!("{}時点(公式)。締切はネット決済の時刻", s.as_of), DIM),
         };
-        t.draw(fb, 4.0, 136.0, &fit(t, &note, 12.0, right - 4.0), 12.0, c);
+        let x = if st.loading { spin::small(fb, 4.0, 136.0) } else { 4.0 };
+        t.draw(fb, x, 136.0, &fit(t, &note, 12.0, right - x), 12.0, c);
     } else if st.round.is_some() && st.error.is_none() && !st.loading {
         t.draw(fb, 6.0, 60.0, "この回は、mini totoとtotoGOALの販売がありません。", 13.0, DIM);
     } else {
@@ -470,7 +475,12 @@ fn draw_toto(fb: &mut Fb, t: &Text, app: &App, st: &Store, s: &Sale) {
     let right = fb.w as f32 - 4.0;
     let votes = st.votes.get(&s.name).filter(|_| app.view < 2);
     let Some(v) = votes else {
-        t.draw(fb, 4.0, 33.0, if app.view < 2 { "投票状況を読めないため、日時だけを出します" } else { VIEWS[2] }, 12.0, DIM);
+        let (x, s) = match (app.view < 2, st.loading) {
+            (true, true) => (spin::small(fb, 4.0, 31.0), "投票状況を読み込んでいます"),
+            (true, false) => (4.0, "投票状況を読めないため、日時だけを出します"),
+            _ => (4.0, VIEWS[2]),
+        };
+        t.draw(fb, x, 33.0, s, 12.0, DIM);
         draw_games(fb, t, app, st, 48, 7);
         footer(fb, t, hint);
         return;
@@ -588,7 +598,11 @@ fn draw_picks(fb: &mut Fb, t: &Text, app: &App, st: &Store) {
     let kind = if cheap.is_some() { "割安" } else { "確率順" };
     let Some(v) = st.votes.get(&s.name) else {
         header(fb, t, app, &s.name);
-        t.draw(fb, 6.0, 60.0, "投票状況を読めないため、出せません。Rで再取得を", 13.0, ORANGE);
+        if st.loading {
+            spin::waiting(fb, t, "投票状況を読み込んでいます", spin::secs());
+        } else {
+            t.draw(fb, 6.0, 60.0, "投票状況を読めないため、出せません。Rで再取得を", 13.0, ORANGE);
+        }
         footer(fb, t, "Esc戻る");
         return;
     };
@@ -691,9 +705,9 @@ fn date_text(ymd: &str, sec: i64) -> String {
 /// WINNER の画面で、まだ見せる試合がないときの文。
 fn no_match(fb: &mut Fb, t: &Text, st: &Store) {
     let (s, c) = match (&st.winner_error, &st.winner) {
-        (Some(e), _) => (e.clone(), ORANGE),
-        (None, None) => ("オッズを読み込んでいます…(10秒ほど)".into(), DIM),
-        (None, Some(_)) => ("いま販売中のサッカーの試合はありません".into(), DIM),
+        (Some(e), _) if !st.winner_loading => (e.clone(), ORANGE),
+        (_, None) => return spin::waiting(fb, t, "オッズを読み込んでいます(10秒ほど)", spin::secs()),
+        (_, Some(_)) => ("いま販売中のサッカーの試合はありません".into(), DIM),
     };
     t.draw(fb, 6.0, 60.0, &fit(t, &s, 13.0, fb.w as f32 - 12.0), 13.0, c);
 }
@@ -729,10 +743,12 @@ fn draw_winner(fb: &mut Fb, t: &Text, app: &App, st: &Store) {
     }
     let at = st.winner.as_ref().map_or("", |w| &w.0);
     let (note, c) = match &st.winner_error {
+        _ if st.winner_loading => (format!("オッズを読み込んでいます({at}の値を表示中)"), DIM),
         Some(e) => (format!("{e}({at}の値)"), ORANGE),
         None => (format!("{at}時点(公式)。%は期待払戻率。100%未満は損"), DIM),
     };
-    t.draw(fb, 4.0, 136.0, &fit(t, &note, 12.0, right - 4.0), 12.0, c);
+    let x = if st.winner_loading { spin::small(fb, 4.0, 136.0) } else { 4.0 };
+    t.draw(fb, x, 136.0, &fit(t, &note, 12.0, right - x), 12.0, c);
     footer(fb, t, hint);
 }
 
@@ -985,6 +1001,7 @@ fn draw_notify(fb: &mut Fb, t: &Text, app: &App) {
 }
 
 fn draw(fb: &mut Fb, t: &Text, app: &App, st: &Store) {
+    spin::MOVING.store(false, Ordering::Relaxed);
     pitch(fb);
     match app.screen {
         Screen::List => draw_list(fb, t, app, st),
@@ -1337,6 +1354,7 @@ fn main() {
         eprintln!("totomania: font not found: {FONT_PATH}");
         std::process::exit(1);
     };
+    let music = volume().map(bgm::Bgm::start);
     let mut keys = Keys::open();
     let store = Arc::new(Mutex::new(store::load()));
     let again = Arc::new(AtomicBool::new(false));
@@ -1351,6 +1369,8 @@ fn main() {
         app.say(format!("{}{more}", m.title));
         app.banner_hold = true;
     }
+    // くじの情報は、この間も別のスレッドで読んでいる
+    title::play(&mut fb, &text, &mut keys, music, || STOP.load(Ordering::SeqCst));
     let mut backlight = Backlight::new();
     let mut asleep = false;
     let mut last_input = Instant::now();
@@ -1396,7 +1416,7 @@ fn main() {
             asleep = true;
             backlight.off();
         }
-        let every = Duration::from_millis(if FOOT_SCROLL.load(Ordering::Relaxed) { 100 } else { 500 });
+        let every = Duration::from_millis(if spin::MOVING.load(Ordering::Relaxed) { 60 } else if FOOT_SCROLL.load(Ordering::Relaxed) { 100 } else { 500 });
         if !asleep && (dirty || last_draw.is_none_or(|t| t.elapsed() >= every)) {
             draw(&mut fb, &text, &app, &st);
             drop(st);
@@ -1420,7 +1440,7 @@ fn main() {
 }
 
 #[cfg(test)]
-mod tests {
+pub mod tests {
     use super::*;
     use crate::store::tests::sample;
 
@@ -1562,7 +1582,7 @@ mod tests {
         assert!((f.iter().sum::<f64>() - 2.0).abs() < 1e-9);
     }
 
-    fn font() -> Option<Text> {
+    pub fn font() -> Option<Text> {
         Text::load().or_else(|| Text::load_from(&std::env::var("TOTOMANIA_FONT").ok()?))
     }
 
@@ -1639,6 +1659,17 @@ mod tests {
             }
             st = std::mem::take(&mut *lock(&s));
         }
+        for (i, s) in [0.3, 0.9, 1.45, 1.85, 2.3, 3.7].into_iter().enumerate() {
+            title::draw(&mut fb, &t, s, s);
+            png(&fb, &out.join(format!("01_title{i}.png")));
+        }
+        for i in 0..3 {
+            pitch(&mut fb);
+            header(&mut fb, &t, &app, "mini toto・GOAL");
+            spin::waiting(&mut fb, &t, "公式サイトから読み込んでいます", 0.4 + i as f32 * 0.6);
+            footer(&mut fb, &t, "R 再取得  Q 終了");
+            png(&fb, &out.join(format!("02_wait{i}.png")));
+        }
         let mut shot = |app: &App, st: &Store, name: &str| {
             draw(&mut fb, &t, app, st);
             png(&fb, &out.join(format!("{name}.png")));
@@ -1646,6 +1677,9 @@ mod tests {
         app.say("mini toto・GOALの割安な組。締切19:00");
         shot(&app, &st, "04_banner");
         app.banner = None;
+        st.loading = true;
+        shot(&app, &st, "03_again");
+        st.loading = false;
         shot(&app, &st, "06_toto");
         press(&mut app, &mut st, &[KEY_ENTER]);
         shot(&app, &st, "07_toto_1");
