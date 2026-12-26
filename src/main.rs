@@ -9,11 +9,13 @@ mod net;
 mod notify;
 mod page;
 mod predict;
+mod rank;
 mod store;
 mod ui;
 mod wifi;
 mod winner;
 
+use rank::{Way, RANKS};
 use page::{Game, Sale};
 use std::collections::BTreeSet;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
@@ -30,6 +32,7 @@ extern "C" fn on_signal(_: libc::c_int) {
 const KEY_N: u16 = 49;
 const KEY_SPACE: u16 = 57;
 const KEY_T: u16 = 20;
+const KEY_O: u16 = 24;
 const VOLUMES: [f32; 4] = [0.15, 0.35, 0.65, 1.0];
 
 // ---------- 設定 ----------
@@ -169,6 +172,8 @@ enum Screen {
     /// WINNER の試合の一覧と、1 試合の選択肢
     Winner,
     Match,
+    /// くじと買い方の、おすすめの順位。
+    Rank,
     Help,
     Settings,
     Notify,
@@ -198,6 +203,7 @@ struct App {
     likely: bool,
     /// 組の候補の、見ているページ。
     pick_page: usize,
+    rank_sel: usize,
     /// WINNER の一覧で選んでいる試合(日付とチーム)。試合が減っても、別の試合に移らない。
     match_key: Option<(String, String, String)>,
     /// WINNER の詳細で、期待払戻率の代わりに確率を出す。
@@ -227,6 +233,7 @@ impl App {
             view: 0,
             likely: false,
             pick_page: 0,
+            rank_sel: 0,
             match_key: None,
             chance: false,
             page: 0,
@@ -412,7 +419,7 @@ fn draw_list(fb: &mut Fb, t: &Text, app: &App, st: &Store) {
     } else {
         waiting(fb, t, st);
     }
-    footer(fb, t, "F↑X↓ 選ぶ  Enter 開く  Tab WINNER  R 再取得  P 設定  H 説明  N アプリについて  Q 終了");
+    footer(fb, t, "F↑X↓ 選ぶ  Enter 開く  Tab WINNER  O おすすめ  R 再取得  P 設定  H 説明  N アプリについて  Q 終了");
 }
 
 /// 対象試合の日時の表。
@@ -641,14 +648,14 @@ fn record(name: &str, cheap: bool, most: usize) -> [String; 2] {
     let at = |v: [[u32; 3]; 3]| v[PICK_CHOICES.iter().position(|n| *n as usize == most).unwrap_or(0)];
     let yen = commas(most as u64 * 100);
     if name.contains("mini toto") && cheap {
-        let [back, once, rest] = at([[75, 16, 59], [86, 9, 76], [82, 7, 75]]);
+        let [back, once, rest] = at([[75, 16, 59], [86, 9, 76], [82, 7, 74]]);
         [format!("{yen}円まで: 回収率{back}%、当たりは{once}回に1回ほど。"), format!("大当たり5回を除くと{rest}%。(2020〜26年)")]
     } else if name.contains("mini toto") {
         let [back, hit, ..] = at([[50, 19, 0], [50, 29, 0], [50, 36, 0]]);
         [format!("{yen}円: 回収率{back}%、的中{hit}%。(2020〜26年)"), "人気の組は当せん金が安く、戻りが少なめです。".into()]
     } else if name.contains("GOAL3") && cheap {
-        let [back, once, rest] = at([[78, 8, 39], [116, 5, 65], [115, 4, 79]]);
-        [format!("{yen}円まで: 回収率{back}%、払戻は{once}回に1回ほど。"), format!("大当たり5回を除くと{rest}%。当てにできません。")]
+        let [back, once, rest] = at([[78, 8, 39], [116, 5, 65], [114, 4, 78]]);
+        [format!("{yen}円まで: 回収率{back}%、払戻は{once}回に1回ほど。"), format!("大当たり5回を除くと{rest}%。幅が広く、目安です。")]
     } else if name.contains("GOAL3") {
         let [back, low, high] = at([[76, 44, 118], [66, 44, 92], [65, 45, 86]]);
         [format!("{yen}円: 回収率{back}%。(2020〜26年)"), format!("95%の幅は{low}〜{high}%と広く、当てにできません。")]
@@ -710,7 +717,7 @@ fn no_match(fb: &mut Fb, t: &Text, st: &Store) {
 
 fn draw_winner(fb: &mut Fb, t: &Text, app: &App, st: &Store) {
     header(fb, t, app, "WINNER");
-    let hint = "F↑X↓ 選ぶ  Enter 開く  Tab mini・GOAL  R 再取得  H 説明  Q 終了";
+    let hint = "F↑X↓ 選ぶ  Enter 開く  Tab mini・GOAL  O おすすめ  R 再取得  H 説明  Q 終了";
     let right = fb.w as f32 - 4.0;
     let (list, sel) = matches_on_sale(app, st);
     if list.is_empty() {
@@ -783,7 +790,16 @@ fn draw_match(fb: &mut Fb, t: &Text, app: &App, st: &Store) {
     footer(fb, t, "F↑X↓ 前/次の試合  B 期待払戻率/確率  R 再取得  Esc戻る");
 }
 
-const HELP: [&[&str]; 6] = [
+const HELP: [&[&str]; 7] = [
+    &[
+        "Oで、くじと買い方のおすすめ順が見られます。",
+        "順位は「控えめ」の高い順です。控えめは、",
+        "回収率の95%の幅の下限です。",
+        "「大当除く」は、払戻の大きい5回を除いた回収率。",
+        "mini・GOALは2020〜26年、WINNERは2025〜26年。",
+        "7位までは、控えめに見ても50%より上でした。",
+        "近い順位の差は、誤差の範囲です。",
+    ],
     &[
         "割安な組は、期待払戻率(確率×当せん金の見込み)が",
         "70%以上で、当せん金が高すぎない組です。",
@@ -863,6 +879,33 @@ fn draw_text_page(fb: &mut Fb, t: &Text, app: &App, title: &str, pages: &[&[&str
         y += 18.0;
     }
     footer(fb, t, "Z←C→ ページ  Esc戻る");
+}
+
+fn draw_rank(fb: &mut Fb, t: &Text, app: &App) {
+    header(fb, t, app, "おすすめ(過去の成績順)");
+    const ROWS: usize = 6;
+    const COLS: [f32; 4] = [186.0, 230.0, 276.0, 316.0];
+    for (x, h) in COLS.iter().zip(["控えめ", "回収率", "大当除く", "払戻"]) {
+        t.draw_right(fb, *x, 17.0, h, 11.0, DIM);
+    }
+    let sel = app.rank_sel.min(RANKS.len() - 1);
+    let from = sel.saturating_sub(ROWS / 2).min(RANKS.len() - ROWS);
+    for (i, k) in RANKS.iter().enumerate().skip(from).take(ROWS) {
+        let y = 31 + (i - from) as i32 * 15;
+        if i == sel {
+            select(fb, y, 15);
+        }
+        let (y, c) = (y as f32, if k.good() { FG } else { DIM });
+        t.draw_right(fb, 17.0, y, &(i + 1).to_string(), 12.0, if k.good() { HI } else { DIM });
+        t.draw(fb, 21.0, y, &k.label(), 12.0, c);
+        for (x, v) in COLS.iter().zip([k.low, k.back, k.rest, k.paid]) {
+            t.draw_right(fb, *x, y, &format!("{v:.0}%"), 12.0, c);
+        }
+    }
+    for (i, l) in RANKS[sel].notes().iter().enumerate() {
+        t.draw(fb, 6.0, 122.0 + i as f32 * 15.0, l, 12.0, FG);
+    }
+    footer(fb, t, "F↑X↓ 選ぶ  Enter 候補を見る  Esc戻る");
 }
 
 fn draw_settings(fb: &mut Fb, t: &Text, app: &App) {
@@ -970,6 +1013,7 @@ fn draw(fb: &mut Fb, t: &Text, app: &App, st: &Store) {
         Screen::Picks => draw_picks(fb, t, app, st),
         Screen::Winner => draw_winner(fb, t, app, st),
         Screen::Match => draw_match(fb, t, app, st),
+        Screen::Rank => draw_rank(fb, t, app),
         Screen::Help => draw_text_page(fb, t, app, "説明", &HELP),
         Screen::About => draw_text_page(fb, t, app, "アプリについて", &ABOUT),
         Screen::Settings => draw_settings(fb, t, app),
@@ -1127,11 +1171,32 @@ fn text_key(app: &mut App, k: u16) {
 }
 
 fn open_over(app: &mut App, to: Screen) {
-    if !matches!(app.screen, Screen::Help | Screen::Settings | Screen::Notify | Screen::About) {
+    if !matches!(app.screen, Screen::Rank | Screen::Help | Screen::Settings | Screen::Notify | Screen::About) {
         app.back = app.screen;
     }
     app.page = 0;
     app.screen = to;
+}
+
+/// 選んだ買い方の画面を開く。
+fn open_rank(app: &mut App, st: &Store) {
+    let k = &RANKS[app.rank_sel.min(RANKS.len() - 1)];
+    let (n, likely) = match k.way {
+        Way::Cheap(n) => (n, false),
+        Way::Likely(n) => (n, true),
+        _ => {
+            app.screen = Screen::Winner;
+            return;
+        }
+    };
+    let Some(i) = st.sales.iter().position(|s| s.name.contains(k.kind)) else {
+        app.say(format!("いまは{}の販売がありません", k.kind));
+        return;
+    };
+    if PICKS.swap(n, Ordering::SeqCst) != n {
+        app.save_at = Some(Instant::now() + Duration::from_secs(3));
+    }
+    (app.sel, app.game_sel, app.pick_page, app.likely, app.screen) = (i, 0, 0, likely, Screen::Picks);
 }
 
 fn change_setting(app: &mut App, k: u16) {
@@ -1212,12 +1277,15 @@ fn handle(app: &mut App, st: &mut Store, k: u16, again: &AtomicBool) {
         (_, KEY_R) => {
             again.store(true, Ordering::SeqCst);
         }
-        (Screen::Help, KEY_H) | (Screen::Settings, KEY_P) | (Screen::About, KEY_N) => app.screen = app.back,
-        (Screen::Help | Screen::Settings | Screen::About, KEY_ESC) => app.screen = app.back,
+        (Screen::Help, KEY_H) | (Screen::Settings, KEY_P) | (Screen::About, KEY_N) | (Screen::Rank, KEY_O) => app.screen = app.back,
+        (Screen::Rank | Screen::Help | Screen::Settings | Screen::About, KEY_ESC) => app.screen = app.back,
         (Screen::Notify, KEY_ESC) => app.screen = Screen::Settings,
         (_, KEY_H) => open_over(app, Screen::Help),
         (_, KEY_P) => open_over(app, Screen::Settings),
         (_, KEY_N) => open_over(app, Screen::About),
+        (_, KEY_O) => open_over(app, Screen::Rank),
+        (Screen::Rank, KEY_UP | KEY_DOWN) => app.rank_sel = step(app.rank_sel, RANKS.len()),
+        (Screen::Rank, KEY_ENTER) => open_rank(app, st),
         (Screen::Help | Screen::About, KEY_LEFT) => app.page = app.page.saturating_sub(1),
         (Screen::Help, KEY_RIGHT) => app.page = (app.page + 1).min(HELP.len() - 1),
         (Screen::About, KEY_RIGHT) => app.page = (app.page + 1).min(ABOUT.len() - 1),
@@ -1465,8 +1533,24 @@ mod tests {
         assert_eq!(alerts(&st, &seen, 2, end + 21600 - 3600)[0].title, "WINNER割安 町田-神戸 締切20:00");
     }
 
+    /// 組の数の設定は全体で 1 つなので、並行に動かさず、キーの試験から呼ぶ。
+    fn a_ranked_way_opens_its_picks() {
+        let (mut app, mut st) = (App::new(), sample());
+        press(&mut app, &mut st, &[KEY_O, KEY_ENTER]);
+        assert_eq!((app.screen, app.sel, app.likely), (Screen::Picks, 1, false));
+        press(&mut app, &mut st, &[KEY_O, KEY_X, KEY_ENTER]);
+        assert_eq!((app.screen, app.sel), (Screen::Picks, 0));
+        press(&mut app, &mut st, &[KEY_O, KEY_X, KEY_X, KEY_X, KEY_ENTER]);
+        assert_eq!(app.screen, Screen::Winner);
+        st.sales.clear();
+        press(&mut app, &mut st, &[KEY_O, KEY_F, KEY_ENTER, KEY_O]);
+        assert!(app.banner.is_some() && app.screen == Screen::Winner, "販売がなければ、知らせるだけ");
+    }
+
     #[test]
     fn keys_move_between_the_screens() {
+        a_ranked_way_opens_its_picks();
+        PICKS.store(10, Ordering::SeqCst);
         let (mut app, mut st) = (App::new(), sample());
         press(&mut app, &mut st, &[KEY_X, KEY_X, KEY_X, KEY_ENTER]);
         assert_eq!((app.screen, app.sel), (Screen::Detail, 1));
@@ -1536,6 +1620,9 @@ mod tests {
     #[test]
     fn help_lines_fit_the_screen() {
         let Some(t) = font() else { return };
+        for k in &RANKS {
+            assert!(t.width(&k.label(), 12.0) <= 137.0 && k.notes().iter().all(|l| t.width(l, 12.0) <= 312.0), "{}", k.label());
+        }
         for (name, cheap, n) in ["mini toto-A組", "totoGOAL3", "totoGOAL2"].iter().flat_map(|x| [true, false].map(|c| (x, c))).flat_map(|(x, c)| [10, 20, 30].map(|n| (x, c, n))) {
             for l in record(name, cheap, n) {
                 assert!(t.width(&l, 12.0) <= 312.0, "{l}");
@@ -1633,6 +1720,10 @@ mod tests {
         st.sales[0].sales = 1e5;
         app.likely = false;
         shot(&app, &st, "07_toto_8");
+        press(&mut app, &mut st, &[KEY_O]);
+        shot(&app, &st, "07_rank_a");
+        app.rank_sel = 8;
+        shot(&app, &st, "07_rank_b");
         press(&mut app, &mut st, &[KEY_H]);
         for p in 0..HELP.len() {
             app.page = p;
