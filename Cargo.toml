@@ -2,7 +2,7 @@
 name = "totomania"
 version = "0.7.0"
 edition = "2021"
-description = "Carryover, expected return and forecasts of Japanese football lotteries, for CardputerZero"
+description = "Forecasts and good-value picks for Japanese football lotteries, for CardputerZero"
 license = "MIT"
 
 [dependencies]

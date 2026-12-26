@@ -1,7 +1,5 @@
 //! 公式サイトのページの読み取り。ページの作りが変わって読めないときは、推測せずにエラーにする。
 
-use crate::lottery::{Rule, RULES};
-use serde::{Deserialize, Serialize};
 use unicode_normalization::UnicodeNormalization;
 
 macro_rules! re {
@@ -17,8 +15,6 @@ pub(crate) use re;
 pub struct Sale {
     pub round: u32,
     pub name: String,
-    /// 前の回からの繰越金(円)。繰越の欄がないくじは None。
-    pub carry: Option<f64>,
     pub sales: f64,
     /// ネット決済の締切(JST の日付 YYYYMMDD と、その日の 0 時からの秒)。
     pub deadline: (String, i64),
@@ -27,7 +23,7 @@ pub struct Sale {
     pub games: Vec<Game>,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Game {
     /// 開催日(MM/DD)。
     pub date: String,
@@ -36,39 +32,6 @@ pub struct Game {
     pub away: String,
     /// 公式のページで、この試合に「中止」の表示がある。
     pub off: bool,
-}
-
-impl Game {
-    /// 同じ試合を、くじをまたいで見分けるための名前。
-    pub fn key(&self) -> String {
-        format!("{} {} vs {}", self.date, self.home, self.away)
-    }
-}
-
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct Grade {
-    pub pay: f64,
-    pub count: f64,
-    pub carry: f64,
-}
-
-/// 終わった回の結果。
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct Outcome {
-    pub round: u32,
-    pub name: String,
-    pub void: bool,
-    pub grades: Vec<Grade>,
-    pub sales: f64,
-    pub announce: String,
-    pub cancel: usize,
-}
-
-impl Outcome {
-    /// 実際に払い戻された割合(当せん金の合計 ÷ 売上)。
-    pub fn paid(&self) -> Option<f64> {
-        (self.sales > 0.0).then(|| self.grades.iter().map(|g| g.pay * g.count).sum::<f64>() / self.sales)
-    }
 }
 
 /// ページを、欄ごとに 1 行の文字にする。全角の英数字と半角のカナは、ふつうの幅にそろえる。
@@ -135,7 +98,7 @@ fn games(b: &[String]) -> Vec<Game> {
     out
 }
 
-/// 販売情報のページから、くじごとの繰越、売上、締切を読む。toto 系のページは、対象試合も読む。
+/// 販売情報のページから、くじごとの売上、締切、対象試合を読む。
 pub fn parse_sales(html: &str) -> Result<Vec<Sale>, String> {
     let l = lines(html);
     let mut out = vec![];
@@ -146,53 +109,10 @@ pub fn parse_sales(html: &str) -> Result<Vec<Sale>, String> {
         let c = re!(r"(\d{4})年(\d{1,2})月(\d{1,2})日.*?ネット決済\) ?(\d{1,2}):(\d{2})").captures(&text).ok_or_else(|| bad("締切"))?;
         let n = |i: usize| c[i].parse::<i64>().unwrap_or(0);
         let deadline = (format!("{:04}{:02}{:02}", n(1), n(2), n(3)), n(4) * 3600 + n(5) * 60);
-        let has_carry = b.iter().any(|x| x.starts_with("前開催回からの繰越金"));
-        let carry = amount_after(b, "前開催回からの繰越金");
-        if has_carry && carry.is_none() {
-            return Err(bad("繰越金"));
-        }
         let as_of = b.iter().find_map(|x| re!(r"(\d{1,2})時(\d{2})分時点").captures(x)).map(|c| format!("{}:{}", &c[1], &c[2])).unwrap_or_default();
-        out.push(Sale { round, sales: amount_after(b, "売上金額").ok_or_else(|| bad("売上"))?, carry, deadline, as_of, games: games(b), name });
+        out.push(Sale { round, sales: amount_after(b, "売上金額").ok_or_else(|| bad("売上"))?, deadline, as_of, games: games(b), name });
     }
     Ok(out)
-}
-
-/// BIG 系の対象試合のページ。試合数が決まりと違えばエラーにする。
-pub fn parse_games(html: &str, rule: &Rule) -> Result<Vec<Game>, String> {
-    let l = lines(html);
-    let start = l.iter().position(|x| x.starts_with("指定試合(")).ok_or_else(|| format!("{}の対象試合を読めませんでした", rule.name))?;
-    let g = games(&l[start..]);
-    if g.len() != rule.matches {
-        return Err(format!("{}の対象試合が{}試合しか読めません", rule.name, g.len()));
-    }
-    Ok(g)
-}
-
-/// 結果のページ。発表前や、販売のない回は空になる。
-pub fn parse_results(html: &str, round: u32) -> Vec<Outcome> {
-    let l = lines(html);
-    sections(&l, "結果")
-        .into_iter()
-        .filter(|(n, _, _)| *n == round)
-        .filter_map(|(round, name, b)| {
-            let void = b.iter().any(|x| x.contains("くじは中止"));
-            let k = b.iter().position(|x| x == "当せん金");
-            if k.is_none() && !void {
-                return None;
-            }
-            let mut grades = vec![];
-            if let Some(k) = k {
-                let end = b[k..].iter().position(|x| x.starts_with("(当せん条件") || x.starts_with("このくじの") || x == "販売期間").map_or(b.len(), |e| k + e);
-                let v: Vec<f64> = b[k..end].iter().filter_map(|x| amount(x)).collect();
-                grades = v.as_chunks::<3>().0.iter().map(|c| Grade { pay: c[0], count: c[1], carry: c[2] }).collect();
-            }
-            let sales = b.iter().position(|x| x == "投票枚数").and_then(|i| b.get(i + 1)).and_then(|x| amount(x)).unwrap_or(0.0);
-            let dates: Vec<&String> = b.iter().filter(|x| re!(r"^\d{4}年\d{1,2}月\d{1,2}日").is_match(x)).collect();
-            let table = b.iter().position(|x| x == "試合No").unwrap_or(b.len());
-            let cancel = b[table..].iter().filter(|x| x.as_str() == "中止").count();
-            Some(Outcome { round, name, void, grades, sales, announce: dates.get(2).map(|x| x.to_string()).unwrap_or_default(), cancel })
-        })
-        .collect()
 }
 
 /// 終わった試合の得点(予想の強さの計算に使う)。日付は YYYYMMDD。
@@ -331,10 +251,9 @@ pub fn parse_votes(html: &str, name: &str) -> Result<Vec<Vote>, String> {
     if out.is_empty() || half.is_some() { Err(bad()) } else { Ok(out) }
 }
 
-/// 期待払戻率を計算する 3 つのくじが、同じ回でそろっているか。そろっていれば、その回。
-pub fn common_round(sales: &[Sale]) -> Option<u32> {
-    let n = sales.iter().find(|s| s.name == RULES[0].name)?.round;
-    RULES.iter().all(|r| sales.iter().any(|s| s.name == r.name && s.round == n && s.carry.is_some())).then_some(n)
+/// いま販売中の回。
+pub fn round(sales: &[Sale]) -> Option<u32> {
+    sales.iter().map(|s| s.round).min()
 }
 
 #[cfg(test)]
@@ -342,70 +261,35 @@ pub mod tests {
     use super::*;
 
     /// 公式のページと同じ作りの、作った例(金額とチームは作り物)。
-    pub fn info(carry: &str) -> String {
-        ["BIG", "MEGA BIG", "100円BIG"]
-            .iter()
-            .map(|n| {
-                format!(
-                    "<h2>第9001回 {n} くじ情報</h2><table><tr><th>販売開始日</th><td>2031年05月03日（土） （当サイト(ネット決済) 8:00）</td></tr>\
-                     <tr><th>販売終了日</th><td>2031年05月10日（土） （当サイト(ネット決済) 19:00／当サイト(コンビニ決済) 17:10）</td></tr></table>\
-                     <p>(2031年05月09日（金）20時54分時点)</p>\
-                     <table><tr><th>前開催回からの繰越金<br>（キャリーオーバー）</th><td>{carry}</td></tr><tr><th>売上金額</th><td>600,000,000円</td></tr></table>"
-                )
-            })
-            .collect()
-    }
-
-    pub fn games_page(n: usize, off: Option<usize>) -> String {
-        let rows: String = (0..n)
-            .map(|i| {
-                let t = if off == Some(i) { "中止" } else { "14:00" };
-                format!("<tr><td>{}</td><td>05/11</td><td>{t}</td><td>-</td><td>ホーム{i}</td><td>ＶＳ</td><td>アウェイ{i}</td></tr>", i + 1)
-            })
-            .collect();
-        format!("<table><tr><th>指定試合（ホームvsアウェイ）</th></tr>{rows}</table>")
+    fn info(sales: &str) -> String {
+        let one = |n: &str, t: &str| {
+            format!(
+                "<h2>第9001回 {n} くじ情報</h2><table><tr><th>販売開始日</th><td>2031年05月03日（土） （当サイト(ネット決済) 8:00）</td></tr>\
+                 <tr><th>販売終了日</th><td>2031年05月10日（土） （当サイト(ネット決済) 19:00／当サイト(コンビニ決済) 17:10）</td></tr></table>\
+                 <p>(2031年05月09日（金）20時54分時点)</p><table><tr><th>売上金額</th><td>{sales}</td></tr></table>\
+                 <table><tr><td>1</td><td>05/11</td><td>14:00</td><td>-</td><td>ホーム</td><td>ＶＳ</td><td>アウェイ</td></tr>\
+                 <tr><td>2</td><td>05/12</td><td>{t}</td><td>-</td><td>甲</td><td>ＶＳ</td><td>乙</td></tr></table>"
+            )
+        };
+        one("mini toto-A組", "14:00") + &one("mini toto-B組", "中止")
     }
 
     #[test]
-    fn reads_carryover_sales_and_deadline() {
-        let s = parse_sales(&info("1,234,567,890円")).unwrap();
-        assert_eq!(s.len(), 3);
-        assert_eq!((s[1].name.as_str(), s[1].round, s[1].carry, s[1].sales), ("MEGA BIG", 9001, Some(1234567890.0), 6e8));
-        assert_eq!(s[0].deadline, ("20310510".to_string(), 19 * 3600));
-        assert_eq!(s[0].as_of, "20:54");
-        assert_eq!(common_round(&s), Some(9001));
-        assert_eq!(common_round(&s[..2]), None);
+    fn reads_sales_deadline_and_matches() {
+        let s = parse_sales(&info("6,000,000円")).unwrap();
+        assert_eq!((s.len(), round(&s)), (2, Some(9001)));
+        assert_eq!((s[1].name.as_str(), s[1].round, s[1].sales), ("mini toto-B組", 9001, 6e6));
+        assert_eq!((s[0].deadline.clone(), s[0].as_of.as_str()), (("20310510".to_string(), 19 * 3600), "20:54"));
+        let g = &s[0].games[0];
+        assert_eq!((g.date.as_str(), g.time.as_str(), g.home.as_str(), g.away.as_str()), ("05/11", "14:00", "ホーム", "アウェイ"));
+        assert_eq!(s.iter().flat_map(|x| &x.games).map(|g| g.off).collect::<Vec<_>>(), [false, false, false, true]);
     }
 
     #[test]
-    fn an_unreadable_carryover_is_an_error_not_zero() {
+    fn unreadable_sales_are_an_error_not_zero() {
         assert!(parse_sales(&info("集計中")).is_err());
         assert!(parse_sales("<html>ただいまメンテナンス中です</html>").unwrap().is_empty());
-    }
-
-    #[test]
-    fn reads_the_matches_and_which_one_is_cancelled() {
-        let g = parse_games(&games_page(12, Some(3)), &RULES[0]).unwrap();
-        assert_eq!((g[0].date.as_str(), g[0].time.as_str(), g[0].home.as_str(), g[0].away.as_str()), ("05/11", "14:00", "ホーム0", "アウェイ0"));
-        assert_eq!(g.iter().map(|x| x.off).collect::<Vec<_>>(), (0..12).map(|i| i == 3).collect::<Vec<_>>());
-        assert!(parse_games(&games_page(11, None), &RULES[0]).is_err());
-    }
-
-    #[test]
-    fn reads_a_result() {
-        let html = "<h2>第9001回 BIG くじ結果</h2><table><tr><th>当せん金</th><th>当せん口数</th><th>次回への繰越金</th></tr>\
-            <tr><td>1等</td><td>0円</td><td>0口</td><td>1,000円</td></tr><tr><td>2等</td><td>200円</td><td>3口</td><td>0円</td></tr></table>\
-            <p>（当せん条件）</p><table><tr><th>売上金額</th><th>投票口数</th><th>投票枚数</th></tr><tr><td>3,000円</td><td>10口</td><td>5枚</td></tr></table>\
-            <table><tr><td>2031年05月03日(土)</td><td>2031年05月10日(土)</td><td>2031年05月12日(月)</td></tr></table>\
-            <table><tr><th>試合No</th></tr><tr><td>1</td><td>ﾎｰﾑ</td><td>中止</td><td>ｱｳｪｲ</td></tr></table>";
-        let r = parse_results(html, 9001);
-        assert_eq!(r.len(), 1);
-        assert_eq!((r[0].grades.len(), r[0].sales, r[0].cancel, r[0].grades[0].carry), (2, 3000.0, 1, 1000.0));
-        assert_eq!(r[0].paid(), Some(0.2));
-        assert_eq!(r[0].announce, "2031年05月12日(月)");
-        assert!(parse_results(html, 9002).is_empty());
-        let p = parse_played(&html.replace("販売期間", "").replace("<table><tr><td>2031", "<p>結果発表日</p><table><tr><td>2031").replace("中止", "2-1"), 9001).unwrap();
-        assert_eq!(p, [Played { date: "20310512".into(), home: "ホーム".into(), away: "アウェイ".into(), score: (2, 1) }]);
+        assert_eq!(round(&[]), None);
     }
 
     #[test]

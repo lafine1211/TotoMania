@@ -10,11 +10,9 @@ pub const STRENGTH_URL: &str = "https://raw.githubusercontent.com/lafine1211/Tot
 const GAP: Duration = Duration::from_secs(2);
 const USER_AGENT: &str = concat!("TotoMania/", env!("CARGO_PKG_VERSION"), " (CardputerZero)");
 
-pub fn big_info_url() -> String {
+/// 販売中の回の番号が載っているページ。
+pub fn round_url() -> String {
     format!("{BASE}pi02/spin005/PGSPIN00501InitBIGLotInfo.form")
-}
-pub fn big_games_url(round: u32, code: &str) -> String {
-    format!("{BASE}pi02/spin004/PGSPIN00401DispBIGLotAssignGameDetail.form?holdCntId={round}&commodityId={code}&popupDispDiv=0")
 }
 pub fn toto_info_url(round: u32) -> String {
     format!("{BASE}pi01/spin000/PGSPIN00001DisptotoLotInfo.form?holdCntId={round}")

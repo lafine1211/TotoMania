@@ -1,5 +1,5 @@
 //! アプリを閉じている間の確認。systemd の利用者ごとのタイマーが `totomania --check` を 30 分ごとに動かす。
-//! 締切まで 26 時間を切るまでは、公式サイトを読まずに終わる。
+//! 締切の 2 時間前に入ったときと、前に読んでから 6 時間たったときのほかは、公式サイトを読まずに終わる。
 
 use crate::store::{self, Store};
 use crate::{notify, ui};
@@ -12,13 +12,13 @@ use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 const TIMER: &str = "totomania-check.timer";
-/// 締切のこの時間前から、公式サイトを読む。
-const WATCH_FROM: i64 = 26 * 3600;
+/// 新しい販売を見つけるために、締切が遠くてもこの間隔で読む。
+const LOOK_AGAIN: i64 = 6 * 3600;
 
 /// 前に読んだときの締切と、読んだ時刻(1970 年からの秒)。
-#[derive(Serialize, Deserialize, Default, Clone, Copy, Debug)]
+#[derive(Serialize, Deserialize, Default, Clone, Debug)]
 struct Plan {
-    deadline: i64,
+    deadlines: Vec<i64>,
     at: i64,
 }
 
@@ -34,16 +34,8 @@ pub struct Missed {
 fn due(p: Option<Plan>, now: i64) -> bool {
     let Some(p) = p else { return true };
     let ago = now - p.at;
-    if ago < 0 {
-        return true;
-    }
-    match p.deadline - now {
-        // 締切のあとは、次の回の販売が始まるのを待つ
-        ..=0 => ago >= 3 * 3600,
-        1..=10800 => true,
-        x if x <= WATCH_FROM => ago >= 55 * 60,
-        _ => false,
-    }
+    let entered = |d: &i64| (d - crate::REMIND_AHEAD..*d).contains(&now) && p.at < d - crate::REMIND_AHEAD;
+    !(0..LOOK_AGAIN).contains(&ago) || p.deadlines.iter().any(entered)
 }
 
 /// 画面のアプリと裏の確認が、同時に動かないようにする。持っている間だけ有効。
@@ -149,22 +141,22 @@ pub fn run() -> i32 {
     if !due(plan, now) {
         return 0;
     }
-    let st = Mutex::new(store::load());
-    if let Err(e) = store::refresh_all(&st) {
-        eprintln!("totomania: {e}");
-        return 1;
+    let level = crate::remind();
+    if level == 0 {
+        return 0;
     }
+    let st = Mutex::new(store::load());
+    let done = store::refresh_all(&st, level >= crate::REMIND_ALL);
     let st: Store = st.into_inner().unwrap_or_else(|e| e.into_inner());
-    let Some(deadline) = st.big.iter().filter(|s| crate::lottery::rule(&s.name).is_some()).map(store::deadline).min() else { return 1 };
     let mut seen = store::load_alerted();
-    let list = crate::alerts(&st, &seen, crate::remind(), store::left);
+    let list = crate::alerts(&st, &seen, level, now);
     if !list.is_empty() {
         // 先に「出した」と記録し、途中で止められても同じお知らせを繰り返さない
         let mut missed: Vec<Missed> = store::read("missed.json");
         missed.retain(|m| m.until > now);
         for a in &list {
             seen.extend(a.keys.iter().cloned());
-            missed.push(Missed { title: a.title.clone(), until: deadline });
+            missed.push(Missed { title: a.title.clone(), until: a.until });
         }
         let _ = store::write("missed.json", &missed);
         store::save_alerted(&seen);
@@ -176,7 +168,14 @@ pub fn run() -> i32 {
             let _ = h.join();
         }
     }
-    let _ = store::write_to(&plan_path(), &Plan { deadline, at: now });
+    if let Err(e) = done {
+        // 読めた分は知らせた。読んだ時刻を残さず、次の開始で読み直す
+        eprintln!("totomania: {e}");
+        return 1;
+    }
+    let winner = st.winner.iter().flat_map(|w| &w.1).map(|m| now + m.left(now));
+    let deadlines = st.sales.iter().map(store::deadline).chain(winner).filter(|d| *d > now).collect();
+    let _ = store::write_to(&plan_path(), &Plan { deadlines, at: now });
     0
 }
 
@@ -187,15 +186,15 @@ mod tests {
     #[test]
     fn the_site_is_read_only_near_the_deadline() {
         let now = 1_000_000_000;
-        let p = |left: i64, ago: i64| Some(Plan { deadline: now + left, at: now - ago });
+        let h = 3600;
+        let p = |left: &[i64], ago: i64| Some(Plan { deadlines: left.iter().map(|x| now + x).collect(), at: now - ago });
         assert!(due(None, now));
-        assert!(!due(p(27 * 3600, 90 * 3600), now), "締切まで遠いときは読まない");
-        assert!(due(p(25 * 3600, 3600), now));
-        assert!(!due(p(25 * 3600, 1800), now), "締切の前日は 1 時間に 1 回");
-        assert!(due(p(3600, 1800), now), "3 時間前からは 30 分に 1 回");
-        assert!(!due(p(-60, 3600), now));
-        assert!(due(p(-60, 4 * 3600), now));
-        assert!(due(p(27 * 3600, -100), now), "時計が戻ったときは読み直す");
+        assert!(!due(p(&[27 * h], 5 * h), now), "締切まで遠いときは読まない");
+        assert!(due(p(&[27 * h], 6 * h), now), "新しい販売を見つけるために、6 時間ごとには読む");
+        assert!(due(p(&[27 * h, 2 * h - 60], h), now), "2 時間前に入ったら読む");
+        assert!(!due(p(&[2 * h - 600], 300), now), "入ったあとに読んでいれば、もう読まない");
+        assert!(!due(p(&[-60], h), now));
+        assert!(due(p(&[27 * h], -100), now), "時計が戻ったときは読み直す");
     }
 
     #[test]

@@ -5,8 +5,6 @@
 
 /// 期待払戻率がこれ以上の組を選ぶ。
 const LEAST_RETURN: f64 = 0.7;
-/// 選ぶ組の数。1 組 100 円で、1 回 1,000 円。
-pub const PICKS: usize = 10;
 /// 投票の割合の下限。だれも投票していない選択肢の確率が 0 になるのを防ぐ。
 const LEAST: f64 = 0.001;
 
@@ -124,9 +122,9 @@ fn one_off(a: &[f64], choices: usize) -> Vec<f64> {
     out
 }
 
-/// 割安な組を、当たりやすい順に。`strength` と `votes` は、試合(チーム)ごとの選択肢の確率と投票の割合。
+/// 割安な組を、当たりやすい順に `most` 組まで。`strength` と `votes` は、試合(チーム)ごとの選択肢の確率と投票の割合。
 /// `tickets` は今の口数。投票がまだない試合があれば、選べないので空。
-pub fn picks(rule: &Rule, strength: &[Vec<f64>], votes: &[Vec<f64>], tickets: f64) -> Vec<Pick> {
+pub fn picks(rule: &Rule, strength: &[Vec<f64>], votes: &[Vec<f64>], tickets: f64, most: usize) -> Vec<Pick> {
     let whole = |v: &Vec<f64>| v.len() == rule.choices;
     if strength.is_empty() || strength.len() != votes.len() || !strength.iter().all(whole) || !votes.iter().all(|v| whole(v) && v.iter().sum::<f64>() > 0.5) {
         return vec![];
@@ -165,7 +163,7 @@ pub fn picks(rule: &Rule, strength: &[Vec<f64>], votes: &[Vec<f64>], tickets: f6
     }
     let mut k: Vec<usize> = (0..chance.len()).filter(|&i| back[i] >= LEAST_RETURN && first[i] <= rule.most).collect();
     k.sort_by(|a, b| chance[*b].total_cmp(&chance[*a]));
-    k.truncate(PICKS);
+    k.truncate(most);
     let digits = |mut i: usize| {
         let mut c = vec![0; votes.len()];
         for x in c.iter_mut().rev() {
@@ -197,8 +195,8 @@ mod tests {
     fn mini_toto_matches_reference_values() {
         let q = rows([[0.5, 0.3, 0.2], [0.25, 0.3, 0.45], [0.4, 0.3, 0.3], [0.6, 0.25, 0.15], [0.2, 0.2, 0.6]]);
         let v = rows([[0.7, 0.2, 0.1], [0.2, 0.3, 0.5], [0.4, 0.3, 0.3], [0.6, 0.25, 0.15], [0.1, 0.2, 0.7]]);
-        let got = picks(&MINI, &q, &v, 200_000.0);
-        assert_eq!(got.len(), PICKS);
+        let got = picks(&MINI, &q, &v, 200_000.0, 10);
+        assert_eq!(got.len(), 10);
         check(&got, 0, "02000", 0.0105709588, 7240.617789);
         check(&got, 1, "22002", 0.0098359588, 7252.535806);
         check(&got, 2, "10002", 0.0088572608, 9051.532627);
@@ -209,8 +207,8 @@ mod tests {
     fn goal3_matches_reference_values() {
         let q = rows([[0.2, 0.35, 0.25, 0.2], [0.3, 0.4, 0.2, 0.1], [0.25, 0.35, 0.25, 0.15], [0.35, 0.4, 0.15, 0.1], [0.15, 0.3, 0.3, 0.25], [0.4, 0.35, 0.15, 0.1]]);
         let v = rows([[0.15, 0.4, 0.3, 0.15], [0.35, 0.45, 0.15, 0.05], [0.2, 0.4, 0.3, 0.1], [0.3, 0.45, 0.2, 0.05], [0.1, 0.3, 0.35, 0.25], [0.45, 0.35, 0.15, 0.05]]);
-        let got = picks(&GOAL3, &q, &v, 210_000.0);
-        assert_eq!(got.len(), PICKS);
+        let got = picks(&GOAL3, &q, &v, 210_000.0, 30);
+        assert_eq!(got.len(), 30);
         assert!(got.windows(2).all(|w| w[0].chance >= w[1].chance) && got.iter().all(|p| p.prize <= GOAL3.most));
         check(&got, 0, "011011", 0.0011145221, 40970.767049);
         check(&got, 1, "100011", 0.0011137908, 37609.404593);
@@ -220,9 +218,9 @@ mod tests {
     #[test]
     fn nothing_is_chosen_before_votes_come_in() {
         let q = vec![vec![0.4, 0.3, 0.3]; 5];
-        assert!(picks(&MINI, &q, &vec![vec![0.0; 3]; 5], 0.0).is_empty());
-        assert!(picks(&MINI, &q, &vec![vec![0.4, 0.3, 0.3]; 4], 0.0).is_empty());
-        let one_sided = picks(&MINI, &q, &vec![vec![1.0, 0.0, 0.0]; 5], 10.0);
+        assert!(picks(&MINI, &q, &vec![vec![0.0; 3]; 5], 0.0, 10).is_empty());
+        assert!(picks(&MINI, &q, &vec![vec![0.4, 0.3, 0.3]; 4], 0.0, 10).is_empty());
+        let one_sided = picks(&MINI, &q, &vec![vec![1.0, 0.0, 0.0]; 5], 10.0, 30);
         assert!(one_sided.iter().all(|p| p.chance.is_finite() && p.prize.is_finite() && p.prize <= MINI.most));
         assert!(MINI.early(100.0) && !MINI.early(60_000.0));
         assert!(Rule::of("mini toto-A組").is_some() && Rule::of("totoGOAL3").is_some() && Rule::of("toto").is_none() && Rule::of("totoGOAL2").is_none());
