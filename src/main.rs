@@ -4,6 +4,7 @@
 //! 公式のデータは再配布しない。購入の機能はない。
 
 mod background;
+mod cheap;
 mod lottery;
 mod net;
 mod notify;
@@ -154,7 +155,7 @@ fn percent(v: f64) -> String {
 enum Screen {
     List,
     Detail,
-    /// toto 系の、確率の高い組
+    /// toto 系の、割安な組と確率の高い組
     Picks,
     /// WINNER の試合の一覧と、1 試合の選択肢
     Winner,
@@ -187,6 +188,8 @@ struct App {
     game_sel: usize,
     /// toto 系の詳細に出す内容: 0 予想、1 投票の割合、2 日時
     view: usize,
+    /// 組の画面で、割安な組の代わりに、確率の高い組を出す。
+    likely: bool,
     /// WINNER の一覧で選んでいる試合(日付とチーム)。試合が減っても、別の試合に移らない。
     match_key: Option<(String, String, String)>,
     /// WINNER の詳細で、期待払戻率の代わりに確率を出す。
@@ -220,6 +223,7 @@ impl App {
             sel: 0,
             game_sel: 0,
             view: 0,
+            likely: false,
             match_key: None,
             chance: false,
             res_round: 0,
@@ -390,7 +394,7 @@ fn stopped_text(day: &str) -> String {
 }
 
 fn draw_list(fb: &mut Fb, t: &Text, app: &App, st: &Store) {
-    header(fb, t, app, if app.toto { "toto系" } else { "BIG系" });
+    header(fb, t, app, if app.toto { "mini toto・GOAL" } else { "BIG系" });
     let list = sales(app, st);
     let right = fb.w as f32 - 4.0;
     if let Some(s) = list.first() {
@@ -441,11 +445,11 @@ fn draw_list(fb: &mut Fb, t: &Text, app: &App, st: &Store) {
         };
         t.draw(fb, 4.0, 136.0, &fit(t, &note, 12.0, right - 4.0), 12.0, c);
     } else if app.toto && st.round().is_some() && st.error.is_none() && !st.loading {
-        t.draw(fb, 6.0, 60.0, "この回は、toto系の販売がありません。", 13.0, DIM);
+        t.draw(fb, 6.0, 60.0, "この回は、mini totoとtotoGOALの販売がありません。", 13.0, DIM);
     } else {
         waiting(fb, t, st);
     }
-    footer(fb, t, "F↑X↓ 選ぶ  Enter 開く  Tab BIG系/toto系/WINNER  T 結果  R 再取得  P 設定  H 説明  N アプリについて  Q 終了");
+    footer(fb, t, "F↑X↓ 選ぶ  Enter 開く  Tab BIG系/mini・GOAL/WINNER  T 結果  R 再取得  P 設定  H 説明  N アプリについて  Q 終了");
 }
 
 fn draw_games(fb: &mut Fb, t: &Text, app: &App, st: &Store, round: u32, top: i32, rows: usize) {
@@ -532,7 +536,7 @@ fn forecast(st: &Store, v: &page::Vote) -> Vec<f64> {
 }
 
 fn draw_toto(fb: &mut Fb, t: &Text, app: &App, st: &Store, s: &Sale) {
-    let hint = "Enter 確率の高い組  B 予想/投票/日時  Z←C→ くじ  Esc戻る";
+    let hint = "Enter 買う組の候補  B 予想/投票/日時  Z←C→ くじ  Esc戻る";
     let right = fb.w as f32 - 4.0;
     let votes = st.votes.get(&s.name).filter(|_| app.view < 2);
     let Some(v) = votes else {
@@ -617,63 +621,88 @@ fn picks(st: &Store, v: &[page::Vote]) -> Vec<(String, f64, Option<f64>)> {
     predict::best(&sets, PICKS).into_iter().map(|(c, p)| (c.join(if goal { "-" } else { "" }), p, bought(&c))).collect()
 }
 
+/// 割安な組と、投票がまだ少ないか。確かめていないくじは None。
+fn cheap_picks(st: &Store, s: &Sale, v: &[page::Vote]) -> Option<(Vec<cheap::Pick>, bool)> {
+    let rule = cheap::Rule::of(&s.name)?;
+    let (mut strength, mut votes) = (vec![], vec![]);
+    for g in v {
+        if g.share.len() == 8 {
+            // 得点くじは、1 チームずつ
+            strength.extend(forecast(st, g).chunks(4).map(<[f64]>::to_vec));
+            votes.extend(g.share.chunks(4).map(<[f64]>::to_vec));
+        } else {
+            strength.push(st.strength.outcome(&g.home, &g.away).to_vec());
+            votes.push(g.share.clone());
+        }
+    }
+    let tickets = s.sales / 100.0;
+    Some((cheap::picks(rule, &strength, &votes, tickets), rule.early(tickets)))
+}
+
 fn draw_picks(fb: &mut Fb, t: &Text, app: &App, st: &Store) {
     let Some(s) = sales(app, st).get(app.sel) else {
-        header(fb, t, app, "確率の高い組");
+        header(fb, t, app, "買う組の候補");
         waiting(fb, t, st);
         footer(fb, t, "Esc戻る");
         return;
     };
-    header(fb, t, app, &format!("{} 予想", s.name));
+    let goal = s.name.contains("GOAL");
+    let cheap = st.votes.get(&s.name).and_then(|v| cheap_picks(st, s, v)).filter(|_| !app.likely);
+    let kind = if cheap.is_some() { "割安な組" } else { "確率の高い組" };
+    header(fb, t, app, &format!("{} {kind}", s.name));
     let Some(v) = st.votes.get(&s.name) else {
         t.draw(fb, 6.0, 60.0, "投票状況を読めないため、出せません。Rで再取得を", 13.0, ORANGE);
         footer(fb, t, "Esc戻る");
         return;
     };
-    let mini = s.name.contains("mini");
-    let list = picks(st, v);
-    if mini || s.name.contains("GOAL") {
-        // 5 組ずつ 2 列。mini toto は等級が 1 等だけなので、投票の割合から当せん金の見込みも出せる
-        let cols: &[(f32, &str)] = if mini { &[(98.0, "確率"), (156.0, "当せん金")] } else { &[(136.0, "確率")] };
-        for c in 0..2 {
-            let x0 = c as f32 * 160.0;
-            for (x, h) in cols {
-                t.draw_right(fb, x0 + x, 17.0, h, 12.0, DIM);
-            }
+    let symbol = |i: &[usize]| -> String {
+        if goal {
+            i.chunks(2).map(|c| format!("{}{}", c[0], c[1])).collect::<Vec<_>>().join("-")
+        } else {
+            i.iter().map(|c| predict::SYMBOLS[*c]).collect()
         }
-        for (i, (c, p, q)) in list.iter().enumerate() {
-            let (x0, y) = ((i / 5) as f32 * 160.0, 32.0 + (i % 5) as f32 * 16.0);
-            marks(fb, t, x0 + 4.0, y + 1.0, 12.0, c, if i == 0 { HI } else { FG });
-            t.draw_right(fb, x0 + cols[0].0, y, &format!("{:.1}%", p * 100.0), 13.0, FG);
-            if mini {
-                let pay = q.map_or("—".into(), |q| format!("{}円", commas((50.0 / q) as u64)));
-                t.draw_right(fb, x0 + 156.0, y, &pay, 13.0, FG);
-            }
-        }
-    } else {
-        // 13 試合の組は長いので、いちばん確率の高い組だけを大きく出す
-        if let Some((c, p, _)) = list.first() {
-            t.draw(fb, 6.0, 24.0, "いちばん確率の高い組", 12.0, DIM);
-            for i in 0..c.chars().count() {
-                let n = (i + 1).to_string();
-                t.draw(fb, 6.0 + i as f32 * 23.0 + (22.0 - t.width(&n, 11.0)) / 2.0, 38.0, &n, 11.0, DIM);
-            }
-            marks(fb, t, 6.0, 51.0, 23.0, c, HI);
-            t.draw(fb, 6.0, 82.0, &format!("すべて当たる確率 {}分の1", commas((1.0 / p).round() as u64)), 13.0, FG);
-        }
-    }
-    let note: [&str; 2] = if mini {
-        ["2020〜26年: 10組で的中19%、回収率49%(100%未満)", "当せん金は、いまの投票の割合からの見込みです"]
-    } else if s.name.contains("GOAL") {
-        ["2020〜26年: 1等は468回で12口。回収率80%", "(48〜123%と幅が広く、当てにできません)"]
-    } else {
-        ["2020〜26年: 13試合のうち平均6.2試合的中。", "320回で最多11試合。1等は一度もありません"]
     };
-    for (i, l) in note.iter().enumerate() {
-        t.draw(fb, 6.0, 118.0 + i as f32 * 16.0, l, 12.0, FG);
+    let early = cheap.as_ref().is_some_and(|c| c.1);
+    let list: Vec<(String, f64, Option<f64>)> = match &cheap {
+        Some((c, _)) => c.iter().map(|p| (symbol(&p.choice), p.chance, Some(p.prize))).collect(),
+        None => picks(st, v).into_iter().map(|(c, p, q)| (c, p, q.map(|q| 50.0 / q))).collect(),
+    };
+    // 5 組ずつ 2 列
+    let prize = list.iter().any(|x| x.2.is_some());
+    let cols: &[(f32, &str)] = if !prize { &[(136.0, "確率")] } else if goal { &[(117.0, "確率"), (157.0, "当せん金")] } else { &[(98.0, "確率"), (156.0, "当せん金")] };
+    for c in 0..2 {
+        for (x, h) in cols {
+            t.draw_right(fb, c as f32 * 160.0 + x, 17.0, h, if goal { 10.0 } else { 12.0 }, DIM);
+        }
     }
-    footer(fb, t, "Z←C→ くじ  Esc戻る");
+    for (i, (c, p, pay)) in list.iter().enumerate() {
+        let (x0, y) = ((i / 5) as f32 * 160.0, 32.0 + (i % 5) as f32 * 16.0);
+        marks(fb, t, x0 + 4.0, y + 1.0, if goal && prize { 11.0 } else { 12.0 }, c, if i == 0 { HI } else { FG });
+        t.draw_right(fb, x0 + cols[0].0, y, &if goal { format!("{:.2}%", p * 100.0) } else { format!("{:.1}%", p * 100.0) }, 13.0, FG);
+        if let Some(pay) = pay {
+            let pay = if goal { format!("{:.1}万", pay / 1e4) } else { format!("{}円", commas(*pay as u64)) };
+            t.draw_right(fb, x0 + cols[1].0, y, &pay, 13.0, FG);
+        }
+    }
+    if list.is_empty() {
+        t.draw(fb, 6.0, 60.0, "投票がそろっていないか、割安な組がありません。", 13.0, DIM);
+    }
+    let note: [&str; 2] = match (cheap.is_some(), goal) {
+        (true, false) => CHEAP_MINI,
+        (true, true) => CHEAP_GOAL3,
+        (false, false) => ["2020〜26年: 10組で的中19%、回収率50%。人気の組は", "当せん金が安く、割安な組より戻りが少なめです。"],
+        (false, true) if s.name.contains("GOAL3") => ["2020〜26年: 回収率76%。ただし95%の幅は44〜118%", "と広く、当てにできません。"],
+        _ => ["このくじは販売が少なく、成績を確かめていません。", ""],
+    };
+    let note = if early { ["投票がまだ少なく、候補は締切までに大きく変わります。", "締切が近づいてから、もう一度見てください。"] } else { note };
+    for (i, l) in note.iter().enumerate() {
+        t.draw(fb, 6.0, 118.0 + i as f32 * 16.0, l, 12.0, if early { ORANGE } else { FG });
+    }
+    footer(fb, t, if cheap::Rule::of(&s.name).is_some() { "B 割安/確率の高い組  Z←C→ くじ  Esc戻る" } else { "Z←C→ くじ  Esc戻る" });
 }
+
+const CHEAP_MINI: [&str; 2] = ["2020〜26年: 回収率75%、当たりは16回に1回ほど。", "大当たりの5回を除くと59%。平均では損をします。"];
+const CHEAP_GOAL3: [&str; 2] = ["2020〜26年: 回収率78%、払戻は8回に1回ほど。", "大当たりの5回を除くと39%。平均では損をします。"];
 
 /// 締切前の WINNER の試合と、選んでいるものの番号。
 fn matches_on_sale<'a>(app: &App, st: &'a Store) -> (Vec<&'a winner::Match>, usize) {
@@ -717,7 +746,7 @@ fn no_match(fb: &mut Fb, t: &Text, st: &Store) {
 
 fn draw_winner(fb: &mut Fb, t: &Text, app: &App, st: &Store) {
     header(fb, t, app, "WINNER");
-    let hint = "F↑X↓ 選ぶ  Enter 開く  Tab BIG系/toto系/WINNER  R 再取得  H 説明  Q 終了";
+    let hint = "F↑X↓ 選ぶ  Enter 開く  Tab BIG系/mini・GOAL/WINNER  R 再取得  H 説明  Q 終了";
     let right = fb.w as f32 - 4.0;
     let (list, sel) = matches_on_sale(app, st);
     if list.is_empty() {
@@ -831,7 +860,7 @@ fn draw_results(fb: &mut Fb, t: &Text, app: &App, st: &Store) {
     footer(fb, t, "Z←C→ 前後の回  Tab くじ  Esc戻る");
 }
 
-const HELP: [&[&str]; 7] = [
+const HELP: [&[&str]; 8] = [
     &[
         "期待払戻率: 100円あたり平均で戻る割合です。",
         "ふつうは50%より低く、繰越(前の回から持ち越した",
@@ -859,13 +888,22 @@ const HELP: [&[&str]; 7] = [
         "なくなっても困らない金額までにしてください。",
     ],
     &[
-        "totoとmini totoの予想は、過去の得点から出した",
+        "mini totoの予想は、過去の得点から出した",
         "チームの強さと、いまの投票の割合を合わせます。",
         "totoGOALは強さだけです。けがや天気は見ません。",
         "「?」は、過去の試合が10より少ないチームです。",
         "1はホームの90分勝ち、2は90分負け、0はその他。",
         "強さは、配信と新しい結果で自動で変わります。",
         "BIG系は組を選べないので、予想はありません。",
+    ],
+    &[
+        "割安な組は、期待払戻率(確率×当せん金の見込み)が",
+        "70%以上で、当せん金が高すぎない組です。",
+        "当たりやすい順に10組(1,000円)を出します。",
+        "上限はmini totoが3万円、totoGOAL3が20万円。",
+        "割合は締切まで動くので、締切の近くで見ます。",
+        "totoは約159万通りあり、数十組では当たりを",
+        "狙えないので、このアプリでは扱いません。",
     ],
     &[
         "WINNERは、1試合の得点を当てるくじです。",
@@ -909,8 +947,8 @@ const ABOUT: [&[&str]; 3] = [
         "予想は2019年までの試合で決め、2020年からの",
         "5,049試合で確かめました(締切時の投票の割合)。",
         "いちばん確率の高い結果の的中 48.0%",
-        "mini toto 10組ずつ: 的中18.8%、回収率50.2%",
-        "人気の組に寄るので、当たっても配当は低めです。",
+        "mini totoの10組: 割安な組は回収率75%、",
+        "確率の高い組は50%(人気で配当が低め)。",
         "100%を超える買い方は、見つかっていません。",
     ],
 ];
@@ -1342,6 +1380,7 @@ fn handle(app: &mut App, st: &mut Store, k: u16, again: &AtomicBool) {
         }
         (Screen::List | Screen::Winner, KEY_ESC) => STOP.store(true, Ordering::SeqCst),
         (Screen::Detail, KEY_ESC) => app.screen = Screen::List,
+        (Screen::Picks, KEY_B) => app.likely = !app.likely,
         (Screen::Picks, KEY_ESC | KEY_ENTER) => app.screen = Screen::Detail,
         (Screen::Detail, KEY_ENTER) if app.toto => app.screen = Screen::Picks,
         (Screen::Detail, KEY_B) if app.toto => app.view = (app.view + 1) % VIEWS.len(),
@@ -1548,6 +1587,8 @@ mod tests {
         assert_eq!(app.res_round, 9000, "販売中の回より先には進まない");
         press(&mut app, &mut st, &[KEY_ESC, KEY_TAB, KEY_ENTER, KEY_ENTER, KEY_C]);
         assert_eq!((app.screen, app.toto, app.sel), (Screen::Picks, true, 1));
+        press(&mut app, &mut st, &[KEY_B]);
+        assert!(app.likely && app.view == 0);
         press(&mut app, &mut st, &[KEY_ESC, KEY_X, KEY_X, KEY_X, KEY_X, KEY_X, KEY_X, KEY_X]);
         assert_eq!((app.screen, app.game_sel), (Screen::Detail, 5), "得点くじは 1 チームに 1 行");
         press(&mut app, &mut st, &[KEY_B, KEY_B, KEY_B]);
@@ -1585,6 +1626,11 @@ mod tests {
         }
         let g = picks(&st, &st.votes["totoGOAL3"]);
         assert!(g[0].0.len() == 8 && g[0].2.is_none(), "{}", g[0].0);
+        for i in 0..2 {
+            let s = &st.toto[i];
+            let (c, early) = cheap_picks(&st, s, &st.votes[&s.name]).unwrap();
+            assert!(c.len() == cheap::PICKS && c.iter().all(|p| p.choice.len() == [5, 6][i]) && !early, "{}", s.name);
+        }
         let f = forecast(&st, &st.votes["totoGOAL3"][0]);
         assert!((f.iter().sum::<f64>() - 2.0).abs() < 1e-9);
     }
@@ -1701,16 +1747,13 @@ mod tests {
         shot(&app, &st, "07_toto_4");
         press(&mut app, &mut st, &[KEY_ENTER]);
         shot(&app, &st, "07_toto_5");
-        // 13 試合の toto は売られていない回があるので、mini toto の試合を並べて作る
-        let mut s13 = st.toto[0].clone();
-        s13.name = "toto".into();
-        st.votes.insert("toto".into(), st.votes[&st.toto[0].name].iter().cycle().take(13).cloned().collect());
-        st.toto.push(s13);
-        app.sel = st.toto.len() - 1;
+        press(&mut app, &mut st, &[KEY_B]);
         shot(&app, &st, "07_toto_6");
-        press(&mut app, &mut st, &[KEY_ESC]);
+        app.sel = 0;
         shot(&app, &st, "07_toto_7");
-        press(&mut app, &mut st, &[KEY_ENTER]);
+        st.toto[0].sales = 1e5;
+        app.likely = false;
+        shot(&app, &st, "07_toto_8");
         press(&mut app, &mut st, &[KEY_H]);
         for p in 0..HELP.len() {
             app.page = p;

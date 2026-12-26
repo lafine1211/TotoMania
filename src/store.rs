@@ -191,12 +191,12 @@ fn refresh(store: &Mutex<Store>, games_at: &mut Option<(u32, Instant)>, votes: b
     let toto = page::parse_sales(&html)?;
     let codes = page::vote_codes(&html);
     let names: Vec<String> = toto.iter().map(|s| s.name.clone()).collect();
-    lock(store).toto = toto;
+    lock(store).toto = toto.into_iter().filter(|s| affordable(&s.name)).collect();
     if votes {
         // 番号の数が合わないときは、別のくじの割合を見せないように、読まない
         let mut v = HashMap::new();
         if codes.len() == names.len() {
-            for (name, code) in names.into_iter().zip(codes) {
+            for (name, code) in names.into_iter().zip(codes).filter(|(n, _)| affordable(n)) {
                 // 読めなくても、ほかの内容は見せる(画面には「投票状況なし」と出る)
                 if let Ok(got) = net::fetch(&net::vote_url(round, &code)).and_then(|h| page::parse_votes(&h, &name)) {
                     v.insert(name, got);
@@ -206,6 +206,11 @@ fn refresh(store: &Mutex<Store>, games_at: &mut Option<(u32, Instant)>, votes: b
         lock(store).votes = v;
     }
     Ok(())
+}
+
+/// 現実的な組数で当たりを狙えるくじか。13 試合の toto は約 159 万通りあるので扱わない。
+fn affordable(name: &str) -> bool {
+    name.contains("mini toto") || name.contains("GOAL")
 }
 
 /// 配信されたチームの強さを読む。
@@ -461,6 +466,12 @@ pub mod tests {
         st.toggle(9001, &game(2));
         assert_eq!((now(&st, 0), now(&st, 1)), before);
         assert!(st.marks.is_empty());
+    }
+
+    #[test]
+    fn only_lotteries_with_few_combinations_are_listed() {
+        let kept: Vec<_> = ["toto", "mini toto-A組", "mini toto-B組", "totoGOAL3", "totoGOAL2"].into_iter().filter(|n| affordable(n)).collect();
+        assert_eq!(kept, ["mini toto-A組", "mini toto-B組", "totoGOAL3", "totoGOAL2"]);
     }
 
     #[test]
