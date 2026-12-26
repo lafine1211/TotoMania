@@ -1,5 +1,5 @@
 //! くじと買い方の「おすすめ」の順位。過去の回に当てはめて計算した値(%)で、mini toto と totoGOAL3 は 2020〜2026 年、
-//! WINNER は 2025〜2026 年。順位は、控えめに見た回収率(95% の幅の下限)が高い順。
+//! WINNER は 2025〜2026 年。順位は、回収率の 95% の幅の、低いほうが高い順。
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Way {
@@ -42,7 +42,7 @@ impl Rank {
         format!("{} {way}", self.kind)
     }
 
-    /// 控えめに見ても、ふつうに買う 50% より上か。
+    /// 回収率の幅の低いほうでも、ふつうに買う 50% より上か。
     pub fn good(&self) -> bool {
         self.low > 50.0
     }
@@ -51,8 +51,8 @@ impl Rank {
     pub fn notes(&self) -> [String; 2] {
         let day = if self.kind == "WINNER" { "日" } else { "回" };
         [
-            format!("1{day}平均{:.0}円、払戻は{:.0}{day}に1{day}、幅{:.0}〜{:.0}%", self.cost, 100.0 / self.paid, self.low, self.high),
-            if self.good() { "控えめに見ても50%より上。100%超えは未確認です。" } else { "50%より上とは言えません。おすすめしません。" }.into(),
+            format!("1{day}平均{:.0}円、払戻は{:.0}{day}に1{day}、実績{:.0}%", self.cost, 100.0 / self.paid, self.back),
+            if self.good() { "低いほうでも50%より上。100%超えは未確認です。" } else { "50%より上とは言えません。おすすめしません。" }.into(),
         ]
     }
 }
@@ -64,7 +64,7 @@ pub const RANKS: [Rank; 15] = [
     Rank { kind: "mini toto", way: Way::Cheap(30), back: 82.0, low: 66.8, high: 97.6, rest: 74.5, paid: 14.0, cost: 2748.0 },
     Rank { kind: "WINNER", way: Way::Top, back: 70.9, low: 60.9, high: 81.3, rest: 62.3, paid: 54.0, cost: 518.0 },
     Rank { kind: "WINNER", way: Way::Yellow, back: 70.3, low: 59.9, high: 80.9, rest: 60.0, paid: 52.0, cost: 821.0 },
-    Rank { kind: "mini toto", way: Way::Cheap(10), back: 74.6, low: 53.2, high: 97.7, rest: 59.1, paid: 6.0, cost: 995.0 },
+    Rank { kind: "mini toto", way: Way::Cheap(10), back: 74.6, low: 53.2, high: 97.7, rest: 59.1, paid: 6.3, cost: 995.0 },
     Rank { kind: "totoGOAL3", way: Way::Likely(30), back: 64.5, low: 44.9, high: 86.7, rest: 46.8, paid: 24.0, cost: 3000.0 },
     Rank { kind: "totoGOAL3", way: Way::Cheap(10), back: 78.3, low: 44.3, high: 121.0, rest: 39.4, paid: 13.0, cost: 1000.0 },
     Rank { kind: "totoGOAL3", way: Way::Likely(20), back: 65.7, low: 44.0, high: 90.7, rest: 45.0, paid: 20.0, cost: 2000.0 },
@@ -80,7 +80,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn ranks_are_sorted_by_the_cautious_return() {
+    fn ranks_are_sorted_by_the_low_end() {
         assert!(RANKS.windows(2).all(|w| w[0].low >= w[1].low));
         assert!(RANKS.iter().all(|r| r.low < r.back && r.back < r.high && r.rest < r.back));
         assert_eq!(RANKS.iter().filter(|r| r.good()).count(), 7);

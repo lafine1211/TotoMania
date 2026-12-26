@@ -645,23 +645,14 @@ fn draw_picks(fb: &mut Fb, t: &Text, app: &App, st: &Store) {
 
 /// 2020〜2026 年の回に当てはめた成績の説明。`most` は `PICK_CHOICES` のどれか。
 fn record(name: &str, cheap: bool, most: usize) -> [String; 2] {
-    let at = |v: [[u32; 3]; 3]| v[PICK_CHOICES.iter().position(|n| *n as usize == most).unwrap_or(0)];
-    let yen = commas(most as u64 * 100);
-    if name.contains("mini toto") && cheap {
-        let [back, once, rest] = at([[75, 16, 59], [86, 9, 76], [82, 7, 74]]);
-        [format!("{yen}円まで: 回収率{back}%、当たりは{once}回に1回ほど。"), format!("大当たり5回を除くと{rest}%。(2020〜26年)")]
-    } else if name.contains("mini toto") {
-        let [back, hit, ..] = at([[50, 19, 0], [50, 29, 0], [50, 36, 0]]);
-        [format!("{yen}円: 回収率{back}%、的中{hit}%。(2020〜26年)"), "人気の組は当せん金が安く、戻りが少なめです。".into()]
-    } else if name.contains("GOAL3") && cheap {
-        let [back, once, rest] = at([[78, 8, 39], [116, 5, 65], [114, 4, 78]]);
-        [format!("{yen}円まで: 回収率{back}%、払戻は{once}回に1回ほど。"), format!("大当たり5回を除くと{rest}%。幅が広く、目安です。")]
-    } else if name.contains("GOAL3") {
-        let [back, low, high] = at([[76, 44, 118], [66, 44, 92], [65, 45, 86]]);
-        [format!("{yen}円: 回収率{back}%。(2020〜26年)"), format!("95%の幅は{low}〜{high}%と広く、当てにできません。")]
-    } else {
-        ["このくじは販売が少なく、成績を確かめていません。".into(), String::new()]
-    }
+    let way = if cheap { Way::Cheap(most as u32) } else { Way::Likely(most as u32) };
+    let Some(k) = RANKS.iter().find(|k| name.contains(k.kind) && k.way == way) else {
+        return ["このくじは販売が少なく、成績を確かめていません。".into(), String::new()];
+    };
+    [
+        format!("{}円まで: 回収率{:.0}〜{:.0}%、払戻は{:.0}回に1回ほど。", commas(most as u64 * 100), k.low, k.high, 100.0 / k.paid),
+        format!("大当たり5回を除くと{:.0}%。(2020〜26年)", k.rest),
+    ]
 }
 
 /// 締切前の WINNER の試合と、選んでいるものの番号。
@@ -793,11 +784,11 @@ fn draw_match(fb: &mut Fb, t: &Text, app: &App, st: &Store) {
 const HELP: [&[&str]; 7] = [
     &[
         "Oで、くじと買い方のおすすめ順が見られます。",
-        "順位は「控えめ」の高い順です。控えめは、",
-        "回収率の95%の幅の下限です。",
+        "回収率は、運のぶれを入れた見積もりの幅です。",
+        "順位は、低いほうの数字が高い順です。",
         "「大当除く」は、払戻の大きい5回を除いた回収率。",
         "mini・GOALは2020〜26年、WINNERは2025〜26年。",
-        "7位までは、控えめに見ても50%より上でした。",
+        "7位までは、低いほうでも50%より上でした。",
         "近い順位の差は、誤差の範囲です。",
     ],
     &[
@@ -828,7 +819,7 @@ const HELP: [&[&str]; 7] = [
         "WINNERは、1試合の得点を当てるくじです。",
         "期待払戻率=予想の確率×公式のオッズ。",
         "70%以上は黄色。2025〜26年の937試合では、",
-        "黄色だけの回収率は70%(95%の幅60〜81%)、",
+        "黄色だけの回収率は60〜81%、",
         "全部買うと46%でした。どちらも損をします。",
         "オッズは締切まで動きます。得点は90分間の",
         "もの。「4〜」は、勝った側が4点以上です。",
@@ -857,8 +848,8 @@ const ABOUT: [&[&str]; 2] = [
         "予想は2019年までの試合で決め、2020年からの",
         "5,049試合で確かめました(締切時の投票の割合)。",
         "いちばん確率の高い結果の的中 48.0%",
-        "mini totoの10組: 割安な組は回収率75%、",
-        "確率の高い組は50%(人気で配当が低め)。",
+        "mini totoの10組: 割安な組は回収率53〜98%、",
+        "確率の高い組は40〜62%(人気で配当が低め)。",
         "100%を超えると確かめた買い方はありません。",
     ],
 ];
@@ -881,8 +872,8 @@ fn draw_text_page(fb: &mut Fb, t: &Text, app: &App, title: &str, pages: &[&[&str
 fn draw_rank(fb: &mut Fb, t: &Text, app: &App) {
     header(fb, t, app, "おすすめ(過去の成績順)");
     const ROWS: usize = 6;
-    const COLS: [f32; 4] = [186.0, 230.0, 276.0, 316.0];
-    for (x, h) in COLS.iter().zip(["控えめ", "回収率", "大当除く", "払戻"]) {
+    const COLS: [f32; 3] = [226.0, 276.0, 316.0];
+    for (x, h) in COLS.iter().zip(["回収率", "大当除く", "払戻"]) {
         t.draw_right(fb, *x, 17.0, h, 11.0, DIM);
     }
     let sel = app.rank_sel.min(RANKS.len() - 1);
@@ -895,8 +886,8 @@ fn draw_rank(fb: &mut Fb, t: &Text, app: &App) {
         let (y, c) = (y as f32, if k.good() { FG } else { DIM });
         t.draw_right(fb, 17.0, y, &(i + 1).to_string(), 12.0, if k.good() { HI } else { DIM });
         t.draw(fb, 21.0, y, &k.label(), 12.0, c);
-        for (x, v) in COLS.iter().zip([k.low, k.back, k.rest, k.paid]) {
-            t.draw_right(fb, *x, y, &format!("{v:.0}%"), 12.0, c);
+        for (x, v) in COLS.iter().zip([format!("{:.0}〜{:.0}%", k.low, k.high), format!("{:.0}%", k.rest), format!("{:.0}%", k.paid)]) {
+            t.draw_right(fb, *x, y, &v, 12.0, c);
         }
     }
     for (i, l) in RANKS[sel].notes().iter().enumerate() {
