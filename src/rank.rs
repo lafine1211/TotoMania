@@ -1,29 +1,23 @@
-//! くじと買い方の「おすすめ」の順位。過去の回に当てはめて計算した値(%)で、mini toto と totoGOAL3 は 2020〜2026 年、
-//! WINNER は 2025〜2026 年。順位は、回収率の 95% の幅の、低いほうが高い順。
+//! くじと買い方の「おすすめ」の順位。mini toto と totoGOAL3 は 2020〜2026 年、WINNER は 2025〜2026 年の回で計算した。
+//! 回収率は、当たり外れの運を除いて、確率と当せん金の見込みから求めた値(%)。順位は、95% の幅の低いほうが高い順。
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Way {
-    /// 割安な組(組の数)。
-    Cheap(u32),
-    /// 確率の高い組(組の数)。
-    Likely(u32),
-    /// WINNER の、割安(黄色)な選択肢を全部。
-    Yellow,
-    /// WINNER の、確率がいちばん高い選択肢。
-    Top,
-    /// WINNER の、いちばん人気の選択肢。
-    Popular,
+    /// 割安な組。WINNER は、割安(黄色)な選択肢を全部。
+    Cheap,
+    /// 確率の高い組。WINNER は、確率がいちばん高い選択肢。
+    Likely,
 }
 
 pub struct Rank {
     pub kind: &'static str,
     pub way: Way,
-    /// 回収率と、95% の幅。
+    /// 回収率の見積もりと、95% の幅。
     pub back: f64,
     pub low: f64,
     pub high: f64,
-    /// 払戻の大きい 5 回(WINNER は 5 日)を除いた回収率。
-    pub rest: f64,
+    /// 当たり外れを含む、過去の実際の回収率。
+    pub real: f64,
     /// 払い戻しのあった回(日)の割合。
     pub paid: f64,
     /// 1 回(1 日)の代金の平均(円)。
@@ -32,47 +26,40 @@ pub struct Rank {
 
 impl Rank {
     pub fn label(&self) -> String {
-        let way = match self.way {
-            Way::Cheap(n) => format!("割安{n}組"),
-            Way::Likely(n) => format!("確率順{n}組"),
-            Way::Yellow => "黄色を全部".into(),
-            Way::Top => "確率1位".into(),
-            Way::Popular => "人気1位".into(),
+        let way = match (self.kind, self.way) {
+            ("WINNER", Way::Cheap) => "黄色を全部",
+            ("WINNER", Way::Likely) => "確率1位",
+            (_, Way::Cheap) => "割安",
+            (_, Way::Likely) => "確率順",
         };
         format!("{} {way}", self.kind)
     }
 
-    /// 回収率の幅の低いほうでも、ふつうに買う 50% より上か。
-    pub fn good(&self) -> bool {
-        self.low > 50.0
+    /// 1 回の数え方。
+    pub fn unit(&self) -> &'static str {
+        if self.kind == "WINNER" { "日" } else { "回" }
+    }
+
+    /// 1 回(1 日)の平均の損(円)。10 円の単位にそろえる。
+    pub fn loss(&self) -> f64 {
+        (self.cost * (1.0 - self.back / 100.0) / 10.0).round() * 10.0
     }
 
     /// 選んだときに下に出す説明。
     pub fn notes(&self) -> [String; 2] {
-        let day = if self.kind == "WINNER" { "日" } else { "回" };
         [
-            format!("1{day}平均{:.0}円、払戻は{:.0}{day}に1{day}、実績{:.0}%", self.cost, 100.0 / self.paid, self.back),
-            if self.good() { "低いほうでも50%より上。当たりや利益は保証しません。" } else { "50%より上とは言えません。おすすめしません。" }.into(),
+            format!("1{}平均{:.0}円を買ったとき。過去の実績は{:.0}%。", self.unit(), self.cost, self.real),
+            "100%には届きません。当たりや利益は保証しません。".into(),
         ]
     }
 }
 
-pub const RANKS: [Rank; 15] = [
-    Rank { kind: "totoGOAL3", way: Way::Cheap(30), back: 114.5, low: 75.3, high: 159.7, rest: 78.5, paid: 25.0, cost: 3000.0 },
-    Rank { kind: "mini toto", way: Way::Cheap(20), back: 86.1, low: 68.4, high: 105.1, rest: 76.2, paid: 11.0, cost: 1938.0 },
-    Rank { kind: "totoGOAL3", way: Way::Cheap(20), back: 115.9, low: 68.4, high: 173.8, rest: 64.7, paid: 20.0, cost: 2000.0 },
-    Rank { kind: "mini toto", way: Way::Cheap(30), back: 82.0, low: 66.8, high: 97.6, rest: 74.5, paid: 14.0, cost: 2748.0 },
-    Rank { kind: "WINNER", way: Way::Top, back: 70.9, low: 60.9, high: 81.3, rest: 62.3, paid: 54.0, cost: 518.0 },
-    Rank { kind: "WINNER", way: Way::Yellow, back: 70.3, low: 59.9, high: 80.9, rest: 60.0, paid: 52.0, cost: 821.0 },
-    Rank { kind: "mini toto", way: Way::Cheap(10), back: 74.6, low: 53.2, high: 97.7, rest: 59.1, paid: 6.3, cost: 995.0 },
-    Rank { kind: "totoGOAL3", way: Way::Likely(30), back: 64.5, low: 44.9, high: 86.7, rest: 46.8, paid: 24.0, cost: 3000.0 },
-    Rank { kind: "totoGOAL3", way: Way::Cheap(10), back: 78.3, low: 44.3, high: 121.0, rest: 39.4, paid: 13.0, cost: 1000.0 },
-    Rank { kind: "totoGOAL3", way: Way::Likely(20), back: 65.7, low: 44.0, high: 90.7, rest: 45.0, paid: 20.0, cost: 2000.0 },
-    Rank { kind: "mini toto", way: Way::Likely(30), back: 49.9, low: 43.7, high: 56.7, rest: 45.5, paid: 36.0, cost: 3000.0 },
-    Rank { kind: "mini toto", way: Way::Likely(20), back: 50.0, low: 43.0, high: 57.3, rest: 45.6, paid: 29.0, cost: 2000.0 },
-    Rank { kind: "totoGOAL3", way: Way::Likely(10), back: 75.7, low: 42.9, high: 116.7, rest: 39.5, paid: 15.0, cost: 1000.0 },
-    Rank { kind: "WINNER", way: Way::Popular, back: 50.2, low: 40.6, high: 60.5, rest: 41.7, paid: 43.0, cost: 518.0 },
-    Rank { kind: "mini toto", way: Way::Likely(10), back: 50.2, low: 40.2, high: 61.8, rest: 42.1, paid: 19.0, cost: 1000.0 },
+pub const RANKS: [Rank; 5] = [
+    Rank { kind: "mini toto", way: Way::Cheap, back: 76.8, low: 70.0, high: 84.7, real: 74.6, paid: 6.3, cost: 995.0 },
+    Rank { kind: "WINNER", way: Way::Cheap, back: 75.4, low: 68.6, high: 82.5, real: 70.3, paid: 52.0, cost: 821.0 },
+    Rank { kind: "totoGOAL3", way: Way::Cheap, back: 81.3, low: 67.9, high: 96.0, real: 78.3, paid: 13.0, cost: 1000.0 },
+    Rank { kind: "WINNER", way: Way::Likely, back: 71.4, low: 64.0, high: 78.8, real: 70.9, paid: 54.0, cost: 518.0 },
+    Rank { kind: "totoGOAL3", way: Way::Likely, back: 62.0, low: 52.1, high: 73.1, real: 75.7, paid: 15.0, cost: 1000.0 },
 ];
 
 #[cfg(test)]
@@ -82,8 +69,7 @@ mod tests {
     #[test]
     fn ranks_are_sorted_by_the_low_end() {
         assert!(RANKS.windows(2).all(|w| w[0].low >= w[1].low));
-        assert!(RANKS.iter().all(|r| r.low < r.back && r.back < r.high && r.rest < r.back));
-        assert_eq!(RANKS.iter().filter(|r| r.good()).count(), 7);
-        assert_eq!(RANKS[0].label(), "totoGOAL3 割安30組");
+        assert!(RANKS.iter().all(|r| r.low > 50.0 && r.low < r.back && r.back < r.high && r.high < 100.0));
+        assert_eq!((RANKS[0].label().as_str(), RANKS[0].loss()), ("mini toto 割安", 230.0));
     }
 }
