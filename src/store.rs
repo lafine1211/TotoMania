@@ -197,6 +197,11 @@ fn retry_wait(failures: u32) -> Duration {
     Duration::from_secs(STEPS[(failures.saturating_sub(1) as usize).min(STEPS.len() - 1)])
 }
 
+/// WINNER に、知らせる時刻が近いか、知らせる時刻に入った試合があるか。
+fn winner_near(st: &Store, now: i64) -> bool {
+    st.winner.iter().flat_map(|w| &w.1).any(|m| (0..crate::REMIND_AHEAD + 1800).contains(&m.left(now)))
+}
+
 /// 知らせに要る内容を、1 度に読む(閉じている間の確認で使う)。
 /// 片方を読めなくても、もう片方は読む。
 pub fn refresh_all(store: &Mutex<Store>, winner: bool) -> Result<(), String> {
@@ -220,8 +225,11 @@ pub fn loader(store: Arc<Mutex<Store>>, again: Arc<AtomicBool>) {
             last_manual = Some(Instant::now());
             winner_at = None;
         }
-        // 公式の更新は 5 分ごと。画面を開いたときは、ほかの取得より先に読む。閉じていても、知らせのために 30 分ごとに読む
-        let open = lock(&store).winner_open;
+        // 公式の更新は 5 分ごと。画面を開いたときは、ほかの取得より先に読む。閉じていても、知らせのために 30 分ごと、締切が近い試合があれば 5 分ごとに読む
+        let open = {
+            let st = lock(&store);
+            st.winner_open || (crate::remind() >= crate::REMIND_ALL && winner_near(&st, crate::now_secs()))
+        };
         let wait = |ok: bool| Duration::from_secs(if !open { 1800 } else if ok { 300 } else { 60 });
         if (open || crate::remind() >= crate::REMIND_ALL) && winner_at.is_none_or(|(t, ok)| t.elapsed() >= wait(ok)) {
             let ok = refresh_winner(&store).is_ok();
@@ -270,6 +278,15 @@ pub fn loader(store: Arc<Mutex<Store>>, again: Arc<AtomicBool>) {
 pub mod tests {
     use super::*;
     use crate::page::Game;
+
+    #[test]
+    fn winner_is_read_often_only_near_a_deadline() {
+        let m = crate::winner::tests::sample("広島", "柏");
+        let end = crate::jst_secs(&m.deadline.0) + m.deadline.1;
+        let st = Store { winner: Some(("12:00".into(), vec![m])), ..Default::default() };
+        assert!(!winner_near(&st, end - 5400) && winner_near(&st, end - 5399) && winner_near(&st, end - 60) && !winner_near(&st, end + 1));
+        assert!(!winner_near(&Store::default(), end));
+    }
 
     #[test]
     fn the_same_content_is_not_written_again() {

@@ -2,7 +2,7 @@
 Description=TotoMania: check the lotteries before the deadline
 
 [Timer]
-OnCalendar=*:0/30
+OnCalendar=*:0/15
 RandomizedDelaySec=300
 
 [Install]

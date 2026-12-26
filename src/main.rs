@@ -39,14 +39,14 @@ const VOLUMES: [f32; 4] = [0.15, 0.35, 0.65, 1.0];
 /// 設定「画面を暗くするまで」の秒数。0 は暗くしない。
 static SLEEP_SECS: AtomicU32 = AtomicU32::new(30);
 const SLEEP_CHOICES: [u32; 6] = [15, 30, 60, 90, 120, 0];
-/// 設定「締切の2時間前に知らせる」: 0 しない、1 mini toto と totoGOAL、2 WINNER も。
+/// 設定「締切の1時間前に知らせる」: 0 しない、1 mini toto と totoGOAL、2 WINNER も。
 static REMIND: AtomicU32 = AtomicU32::new(REMIND_ALL);
 pub const REMIND_ALL: u32 = 2;
 /// 買う組の候補の数。1 組 100 円。
 /// 組の数を増やしても回収率は変わらず、使う金額だけが増えるので、10 組に決める。
 const PICKS: usize = 10;
 /// 締切のこの秒数前から知らせる。
-pub const REMIND_AHEAD: i64 = 2 * 3600;
+pub const REMIND_AHEAD: i64 = 3600;
 
 /// 音量(0〜3)と消音。閉じている間の確認も、同じ音量で鳴らす。
 static VOLUME: AtomicU32 = AtomicU32::new(1);
@@ -817,7 +817,7 @@ const HELP: [&[&str]; 7] = [
         "もの。「4〜」は、勝った側が4点以上です。",
     ],
     &[
-        "締切の2時間前に知らせます。WINNERは、黄色の",
+        "締切の1時間前に知らせます。WINNERは、黄色の",
         "選択肢がある試合だけをまとめて知らせます。",
         "設定(P)で、アプリを閉じている間も知らせます。",
         "Telegram・LINE・Webhook にも送れます。",
@@ -893,7 +893,7 @@ fn draw_settings(fb: &mut Fb, t: &Text, app: &App) {
     let sleep = SLEEP_SECS.load(Ordering::SeqCst);
     let n = app.ncfg.channels().len();
     let rows = [
-        ("締切の2時間前に知らせる", ["しない", "mini・GOALだけ", "WINNERも"][REMIND.load(Ordering::SeqCst).min(REMIND_ALL) as usize].into()),
+        ("締切の1時間前に知らせる", ["しない", "mini・GOALだけ", "WINNERも"][REMIND.load(Ordering::SeqCst).min(REMIND_ALL) as usize].into()),
         ("アプリを閉じている間も知らせる", yes(BACKGROUND.load(Ordering::SeqCst))),
         ("通信が続けて失敗したらWi-Fiをつなぎ直す", yes(wifi::ENABLED.load(Ordering::SeqCst))),
         ("画面を暗くするまで", if sleep == 0 { "しない".into() } else { format!("{sleep}秒") }),
@@ -909,7 +909,7 @@ fn draw_settings(fb: &mut Fb, t: &Text, app: &App) {
     }
     let lines: [&str; 4] = match app.settings_sel {
         0 => ["締切が近づくと投票がそろい、割安な組を選びやすく", "なります。mini totoとtotoGOALは、回ごとに1度。", "WINNERは、割安な選択肢がある試合だけを、", "まとめて知らせます。"],
-        1 => ["締切の2時間前と、6時間ごとに公式サイトを読みます。", "お知らせは音と、通知の送り先に出します。", "画面には、次に開いたときに出ます。", "電池と通信を少し使います。電源が切れると動きません。"],
+        1 => ["締切の1時間前と、6時間ごとに公式サイトを読みます。", "お知らせは音と、通知の送り先に出します。", "画面には、次に開いたときに出ます。", "電池と通信を少し使います。電源が切れると動きません。"],
         2 => ["通信の失敗が3回続いたら、Wi-Fiを切って", "つなぎ直します(10分に1回まで)。", "その間は、ほかのアプリの通信も途切れます。", ""],
         3 => ["Z←C→ で選びます。暗い間もお知らせは鳴ります。", "長くすると、電池の減りが早くなります。", "", ""],
         _ => ["お知らせを、スマートフォンなどにも送ります。", "Enterで、送り先を入れる画面を開きます。", "届かなかった通知は、間隔をあけて再送します", "(24時間まで)。"],
@@ -1022,7 +1022,7 @@ pub fn alert_title(a: &Alert) -> String {
     format!("【TotoMania】{}", a.title)
 }
 
-/// いま出すお知らせ。締切の 2 時間前から 1 度だけ出し、出したことのあるものは除く。
+/// いま出すお知らせ。締切の 1 時間前から 1 度だけ出し、出したことのあるものは除く。
 /// 目印は締切の日時で始める(古いものから順に消せるように)。
 pub fn alerts(st: &Store, seen: &BTreeSet<String>, level: u32, now: i64) -> Vec<Alert> {
     let mut out = vec![];
@@ -1052,12 +1052,12 @@ pub fn alerts(st: &Store, seen: &BTreeSet<String>, level: u32, now: i64) -> Vec<
     }
     if level >= REMIND_ALL {
         let key = |m: &winner::Match| format!("{}-{:05}-{}-{}", m.deadline.0, m.deadline.1, m.home, m.away);
-        // 近い時刻の試合は、1 つにまとめる
+        // 締切が続く試合は、1 つにまとめる
         let list: Vec<(&winner::Match, usize, f64)> = st
             .winner
             .iter()
             .flat_map(|w| &w.1)
-            .filter(|m| near(m.left(now), REMIND_AHEAD + 3600) && !unsure(st, m) && !seen.contains(&key(m)))
+            .filter(|m| near(m.left(now), REMIND_AHEAD + 1800) && !unsure(st, m) && !seen.contains(&key(m)))
             .filter_map(|m| best_choice(st, m).filter(|b| b.1 >= winner::CHEAP).map(|(i, ev)| (m, i, ev)))
             .collect();
         if list.iter().any(|x| near(x.0.left(now), REMIND_AHEAD)) {
@@ -1452,13 +1452,13 @@ mod tests {
     }
 
     #[test]
-    fn a_reminder_comes_once_two_hours_before_the_deadline() {
+    fn a_reminder_comes_once_an_hour_before_the_deadline() {
         let st = sample();
         let end = store::deadline(&st.sales[0]);
         let mut seen = BTreeSet::new();
-        assert!(alerts(&st, &seen, 2, end - 7201).is_empty());
+        assert!(alerts(&st, &seen, 2, end - 3601).is_empty());
         assert!(alerts(&st, &seen, 0, end - 3600).is_empty(), "設定が「しない」");
-        let a = alerts(&st, &seen, 1, end - 7200);
+        let a = alerts(&st, &seen, 1, end - 3600);
         assert_eq!((a.len(), a[0].title.as_str(), a[0].until), (1, "mini toto・GOALの割安な組。締切19:00", end));
         assert!(a[0].body.contains("mini toto-A組: 割安な組 ") && a[0].body.contains("totoGOAL3: 割安な組 "), "{}", a[0].body);
         seen.extend(a[0].keys.clone());
@@ -1482,8 +1482,8 @@ mod tests {
         st.winner = Some(("12:00".into(), v));
         let mut seen = BTreeSet::new();
         assert!(alerts(&st, &seen, 1, end - 3600).is_empty(), "mini・GOALだけの設定");
-        assert!(alerts(&st, &seen, 2, end - 7260).is_empty());
-        let a = alerts(&st, &seen, 2, end - 7200);
+        assert!(alerts(&st, &seen, 2, end - 3660).is_empty());
+        let a = alerts(&st, &seen, 2, end - 3600);
         assert_eq!((a.len(), a[0].title.as_str(), a[0].keys.len()), (1, "WINNER割安 広島-柏ほか1試合 締切14:00", 2));
         assert!(!a[0].body.contains("名古屋") && !a[0].body.contains("新チーム"), "{}", a[0].body);
         seen.extend(a[0].keys.clone());

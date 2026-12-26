@@ -1,5 +1,5 @@
-//! アプリを閉じている間の確認。systemd の利用者ごとのタイマーが `totomania --check` を 30 分ごとに動かす。
-//! 締切の 2 時間前に入ったときと、前に読んでから 6 時間たったときのほかは、公式サイトを読まずに終わる。
+//! アプリを閉じている間の確認。systemd の利用者ごとのタイマーが `totomania --check` を 15 分ごとに動かす。
+//! 締切の 1 時間前に入ったときと、前に読んでから 6 時間たったときのほかは、公式サイトを読まずに終わる。
 
 use crate::store::{self, Store};
 use crate::{notify, ui};
@@ -64,7 +64,7 @@ fn is_check(pid: i32) -> bool {
     std::fs::read(format!("/proc/{pid}/cmdline")).is_ok_and(|b| b.split(|c| *c == 0).any(|a| a == b"--check"))
 }
 
-/// 前に読んだ時刻の置き場所。30 分ごとに変わるので、メモリ上のフォルダに置く(再起動で消えたら、読み直すだけ)。
+/// 前に読んだ時刻の置き場所。15 分ごとに変わりうるので、メモリ上のフォルダに置く(再起動で消えたら、読み直すだけ)。
 fn plan_path() -> PathBuf {
     let dir = PathBuf::from(format!("/run/user/{}", unsafe { libc::getuid() }));
     if dir.is_dir() { dir.join("totomania-check.json") } else { store::data_dir().join("check.json") }
@@ -191,8 +191,8 @@ mod tests {
         assert!(due(None, now));
         assert!(!due(p(&[27 * h], 5 * h), now), "締切まで遠いときは読まない");
         assert!(due(p(&[27 * h], 6 * h), now), "新しい販売を見つけるために、6 時間ごとには読む");
-        assert!(due(p(&[27 * h, 2 * h - 60], h), now), "2 時間前に入ったら読む");
-        assert!(!due(p(&[2 * h - 600], 300), now), "入ったあとに読んでいれば、もう読まない");
+        assert!(due(p(&[27 * h, h - 60], h), now), "1 時間前に入ったら読む");
+        assert!(!due(p(&[h - 600], 300), now), "入ったあとに読んでいれば、もう読まない");
         assert!(!due(p(&[-60], h), now));
         assert!(due(p(&[27 * h], -100), now), "時計が戻ったときは読み直す");
     }
